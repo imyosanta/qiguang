@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Local AI models
+.models/
+*.onnx
+
+# Local environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Local data, logs & temporary artifacts
+*.db
+*.sqlite
+*.sqlite3
+*.log
+.DS_Store
+tmp/
+dist/
+evidence/
+test-results/
+playwright-report/

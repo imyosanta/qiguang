@@ -1,0 +1,18 @@
+{
+  "name": "qiguang",
+  "version": "1.0.0",
+  "description": "《栖光》——面向日常情绪放松的光影音频互动 Web 应用",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "scan-secrets": "node server.mjs --scan-secrets"
+  },
+  "dependencies": {
+    "@ffmpeg-installer/ffmpeg": "^1.1.0",
+    "@napi-rs/canvas": "^1.2.1"
+  }
+}
