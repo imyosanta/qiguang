@@ -1089,6 +1089,28 @@ dialog video {
 }
 .review.music .replay {
   align-self: center;
+  display: grid;
+  grid-template-columns: 34% 1px 1fr;
+  padding: 0;
+}
+.review.music .replay::before {
+  content: '';
+  grid-area: 1 / 2;
+  align-self: center;
+  height: 1.25em;
+  background: #ffffff50;
+}
+.review.music .replay [data-do=loop] {
+  border-radius: 80px 0 0 80px;
+  padding-left: 12px;
+}
+.review.music .replay [aria-pressed=true] {
+  color: #c3e4ff;
+  background: #ffffff12;
+}
+.review.music .replay [data-do=play] {
+  border-radius: 0 80px 80px 0;
+  padding-right: 16px;
 }
 .settings .option {
   min-height: 52px;

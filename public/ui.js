@@ -13,6 +13,8 @@ const paths={
   sparkle:'<path d="M10 3c0 5-2 7-7 7 5 0 7 2 7 7 0-5 2-7 7-7-5 0-7-2-7-7Zm8 10c0 3-1 4-4 4 3 0 4 1 4 4 0-3 1-4 4-4-3 0-4-1-4-4Z"/>',
   layers:'<path d="m3 8 9-5 9 5-9 5zm0 4 9 5 9-5M3 16l9 5 9-5"/>',
   play:'<path d="m8 5 12 7-12 7z" fill="currentColor" stroke="none"/>', pause:'<path d="M9 5v14m6-14v14" stroke-width="3"/>',
+  once:'<path d="M3 12h13m-5-5 5 5-5 5M20 5v14"/>',
+  repeat:'<path d="m15 2 4 4-4 4M19 6H8a5 5 0 0 0-5 5v1m6 10-4-4 4-4m-4 4h11a5 5 0 0 0 5-5v-1"/>',
   undo:'<path d="M9 6 4 11l5 5m-5-5h10a5 5 0 0 1 0 10"/>', redo:'<path d="m15 6 5 5-5 5m5-5H10a5 5 0 0 0 0 10"/>',
   volume:'<path d="M3 9h4l5-4v14l-5-4H3zm12 0a4 4 0 0 1 0 6m2-9a8 8 0 0 1 0 12"/>', mute:'<path d="M3 9h4l5-4v14l-5-4H3zm13 0 5 6m0-6-5 6"/>',
   tune:'<path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5" fill="#141414"/><circle cx="15" cy="17" r="2.5" fill="#141414"/>',

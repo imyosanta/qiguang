@@ -1119,6 +1119,9 @@ export function mountMusic({
   sync();
   return {
     toggle: () => (playing ? pause() : play()),
+    setLoop(enabled) {
+      media.loop = enabled;
+    },
     pause,
     exportVideo: () => get('[data-export]').click(),
     back() {

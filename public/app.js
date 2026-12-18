@@ -649,8 +649,15 @@ function finish(type, isReview = false, direct = false) {
   const switchButton = !m.built && !isReview && !original
     ? b(otherLabel, 'otherMode', 'secondary other-mode')
     : '';
+  function playbackControls() {
+    if (!isReview) return b(i('play') + (direct ? '播放' : '重播 ' + time(m.music.duration)), 'play', 'pill replay');
+    return `<div class="pill replay" role="group" aria-label="播放控制">
+      <button data-do="loop" aria-label="循环播放" aria-pressed="false" title="单次播放，点击切换为循环播放">${i('once')}</button>
+      ${b(i('play') + '播放', 'play')}
+    </div>`;
+  }
   const media = music
-    ? `<div class="album">${isReview ? '' : sleeve(url(m.photo.blob), m.built ? null : m.music, m.text)}<div id="engine"></div></div><div id="hint">${direct ? '栖光内置 · 轻松聆听' : isReview ? '' : reduced() ? '按重播，听完整一曲' : '向右抽出唱片，或点按重播'}</div>${b(i('play') + (direct ? '播放' : isReview ? '重播' : '重播 ' + time(m.music.duration)), 'play', 'pill replay')}`
+    ? `<div class="album">${isReview ? '' : sleeve(url(m.photo.blob), m.built ? null : m.music, m.text)}<div id="engine"></div></div><div id="hint">${direct ? '栖光内置 · 轻松聆听' : isReview ? '' : reduced() ? '按重播，听完整一曲' : '向右抽出唱片，或点按重播'}</div>${playbackControls()}`
     : art
       ? `<div class="book">${photo(url(m.photo.blob), 'under')}<div class="paper"><div id="mesh">${photo(url(m.art.cover))}</div><div class="touch-light" aria-hidden="true"></div>${photo(url(m.photo.blob), 'original')}${b('↗', 'flip', 'fold')}</div></div>
         <small class="roam-hint">按住聚光，松开让光散去</small>
@@ -721,7 +728,7 @@ function finish(type, isReview = false, direct = false) {
   });
   if (music) {
     const album = $('.album'),
-      btn = $('.replay');
+      btn = $('[data-do=play]');
     let pending = false,started = false,
       lastLabel;
     if (!isReview) {
@@ -744,28 +751,35 @@ function finish(type, isReview = false, direct = false) {
         return;
       }
       if(pending)return;
-      const label = String(playing) + time(clock) + (clock >= total - 0.05 ? 'end' : '');
-      if (label === lastLabel) return;
-      lastLabel = label;
-      btn.innerHTML =
-        i(playing ? 'pause' : 'play') +
-        (playing ? '暂停' : clock >= total - 0.1 ? '重播' : '继续') +
-        ' ' +
-        time(clock) +
-        ' / ' +
-        time(total);
-      album.classList.toggle('playing', playing);
-      if (clock >= total - 0.05 && !playing) {
+      const ended = !playing && clock >= total - 0.05;
+      const label = isReview
+        ? playing ? '暂停' : '播放'
+        : (playing ? '暂停' : clock >= total - 0.1 ? '重播' : '继续') + ' ' + time(clock) + ' / ' + time(total);
+      if (ended) {
         album.classList.remove('out');
         $('#hint').textContent = '演奏结束';
       }
+      if (label === lastLabel) return;
+      lastLabel = label;
+      btn.innerHTML = i(playing ? 'pause' : 'play') + label;
+      album.classList.toggle('playing', playing);
     });
+    if (isReview) {
+      const mode = $('[data-do=loop]');
+      actions.loop = () => {
+        const enabled = mode.getAttribute('aria-pressed') !== 'true';
+        player.setLoop(enabled);
+        mode.setAttribute('aria-pressed', String(enabled));
+        mode.innerHTML = i(enabled ? 'repeat' : 'once');
+        mode.title = enabled ? '循环播放，点击切换为单次播放' : '单次播放，点击切换为循环播放';
+      };
+    }
     actions.play = () => {
       if(pending)return;
       lastLabel = null;
       started = true;
       album.classList.add('out');
-      $('#hint').textContent = '只播放一次';
+      $('#hint').textContent = '';
       player.toggle();
     };
     if (!isReview && !reduced()) {
