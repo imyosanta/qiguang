@@ -58,3 +58,19 @@ export const commit = (record, consumeDraft) =>
     store('memories').put(record);
     if (consumeDraft) store('preferences').delete('draft');
   });
+
+// A late response must never insert a missing memory or replace another work.
+export async function mergeCaption(id, type, version, lines) {
+  let merged = false;
+  await transact(['memories'], 'readwrite', store => {
+    const table = store('memories'), request = table.get(id);
+    request.onsuccess = () => {
+      const record = request.result, work = record?.[type];
+      if (!work || work.captionVersion !== version || work.hidden || work.captionEdited || work.aiLines) return;
+      work.aiLines = lines;
+      table.put(record);
+      merged = true;
+    };
+  });
+  return merged;
+}

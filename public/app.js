@@ -1,9 +1,10 @@
 import { musicWords, artWords, streetWords } from './captions.js';
-import { list, put, remove, clear, newId, storedBytes, commit } from './store.js';
+import { valid } from './caption-check.js';
+import { selectStyle, palette } from './style-choice.js';
+import { mergeCaption, list, put, remove, clear, newId, storedBytes, commit } from './store.js';
 import { icon as i, emblem, esc, fmtTime as time, sheet, confirmSheet, toast, dismissSheet } from './ui.js';
 import { getEmotion, EMOTIONS } from './icons.js';
 import { normalize, imageAt, photoSampler } from './photo.js';
-import { buildDeterministicScore, extractPhotoFeatures } from './music-engine.js';
 import { audioEngine } from './audio.js';
 import { mountMusic } from './music.js';
 import { createDepth } from './depth.js';
@@ -14,7 +15,7 @@ const $ = (s) => document.querySelector(s),
   hm = (t) => new Date(t).toTimeString().slice(0, 5);
 let records = await list('memories'),
   pref = await list('preferences'),
-  settings = { id: 'config', sound: true, ...pref.find((x) => x.id === 'config') },
+  settings = { id: 'config', sound: true, ai: true, ...pref.find((x) => x.id === 'config') },
   draft = pref.find((x) => x.id === 'draft')?.value;
 let m,
   entry,
@@ -30,11 +31,15 @@ let m,
   filter = '',
   saving = false;
 const reduced = () => settings.reduce || matchMedia('(prefers-reduced-motion: reduce)').matches;
+const streetWindTrack = 'street-wind-30s';
+const streetWindAudio = `/${streetWindTrack}.mp3`;
 function url(blob) {
   if (!urls.has(blob)) urls.set(blob, URL.createObjectURL(blob));
   return urls.get(blob);
 }
 function page(name, prev) {
+  if (displayedWork) cancelCaption(displayedWork);
+  displayedWork = null;
   cleanup?.();
   player = depth = cleanup = null;
   dismissSheet();
@@ -128,10 +133,15 @@ function entrances(parent) {
   actions.direct = async () => {
     unlockAudio()
     entry = parent;
-    const item = await builtin();
-    if (item) {
-      m = item;
-      finish('music', false, true);
+    const rev = version;
+    try {
+      const item = await builtin();
+      if (item) {
+        m = item;
+        finish('music', false, true);
+      }
+    } catch {
+      if (rev === version) toast('内置曲目加载失败，请重试');
     }
   };
   return (
@@ -142,11 +152,15 @@ let song;
 async function builtin() {
   const rev = version;
   song ??= (async () => {
-    // New records keep the byte-identical display artwork. The score and silk still sample street.jpg.
-    const blob = await (await fetch('/demo-watercolor.jpg')).blob(),
-      source = { blob, width: 900, height: 1200 },
-      img = await imageAt('/street.jpg'),
-      sample = photoSampler(img);
+    const [cover, img, scoreFile] = await Promise.all([
+      fetch('/demo-watercolor.jpg'),
+      imageAt('/street.jpg'),
+      fetch(`/${streetWindTrack}.json`),
+    ]);
+    if (!cover.ok || !scoreFile.ok) throw new Error('Built-in track assets unavailable');
+    const [blob, score] = await Promise.all([cover.blob(), scoreFile.json()]);
+    const source = { blob, width: 900, height: 1200 };
+    const sample = photoSampler(img);
     const strokes = [0, 1, 2].map((j) => ({
       points: Array.from({ length: 48 }, (_, n) => {
         const x = 0.1 + n / 60,
@@ -154,12 +168,12 @@ async function builtin() {
         return { x, y, speed: 0.5, ...sample.at(x, y) };
       }),
     }));
-    const score = buildDeterministicScore(strokes, extractPhotoFeatures(img), 'neutral');
     return {
       photo: source,
       built: true,
       text: '',
       music: {
+        builtinTrack: streetWindTrack,
         source,
         strokes,
         score,
@@ -168,7 +182,10 @@ async function builtin() {
         duration: score.durationSec,
       },
     };
-  })();
+  })().catch((error) => {
+    song = null;
+    throw error;
+  });
   const data = await song;
   if (rev === version) return { ...data, id: newId() };
 }
@@ -187,12 +204,13 @@ function fitLanding() {
 }
 function home() {
   page('home');
-  app.innerHTML = `<header><strong>${i('sun')} 栖光</strong><span>${date(Date.now())}</span></header><h1>歇一会儿吧</h1><span class="intro">听一段小曲，等风吹过街角。</span>${sleeve('/demo-watercolor.jpg')}<div class="track"><div><strong>栖光内置 · 街角的风</strong><small id="preview">先试听，不记入时间线</small></div>${b(i('play') + '<span class="sr">试听</span>', 'preview', 'circle')}</div><p>拍照或选图，体验成曲与景深重绘</p>${entrances(home)}${nav('home')}`;
+  app.innerHTML = `<header><strong>${i('sun')} 栖光</strong><span>${date(Date.now())}</span></header><h1>歇一会儿吧</h1><span class="intro">听一段小曲，等风吹过街角。</span>${sleeve('/demo-watercolor.jpg')}<div class="track"><div><strong>栖光内置 · 街角的风</strong><small id="preview">先试听，不记入时间线</small></div>${b(i('play') + '<span class="sr">试听</span>', 'preview', 'circle')}</div><p>拍照或选图，体验成曲与光影漫游</p>${entrances(home)}${nav('home')}`;
   fitLanding();
-  let audio = new Audio(),
-    busy = false;
+  const audio = new Audio(streetWindAudio);
+  audio.preload = 'auto';
+  let busy = false;
   cleanup = () => {
-    audio.onpause = audio.onplay = null;
+    audio.onpause = audio.onplay = audio.onended = null;
     audio.pause();
   };
   function update() {
@@ -200,24 +218,17 @@ function home() {
     $('[data-do=preview]').innerHTML = i(audio.paused ? 'play' : 'pause') + '<span class="sr">试听</span>';
     $('#preview').textContent = audio.paused ? '先试听，不记入时间线' : '正在试听 · 不记入时间线';
   }
-  audio.onpause = audio.onplay = update;
+  audio.onpause = audio.onplay = audio.onended = update;
   actions.preview = async () => {
     if (busy) return;
     if (!audio.paused) return audio.pause();
-    unlockAudio();busy = true;
-    $('#preview').textContent = '正在准备试听';
+    busy = true;
+    const rev = version;
     try {
-      const item = await builtin();
-      if (!item) return;
-      const rev = version;
-      if (!audio.src) {
-        const file = await audioEngine.renderFrozenScoreToWav(item.music.score, item.music.arrangement);
-        if (rev !== version) return;
-        audio.src = url(file.blob);
-      }
+      if (audio.error) audio.load();
       await audio.play();
     } catch {
-      if($('#preview'))$('#preview').textContent='点按再次试听';
+      if (rev === version) $('#preview').textContent = '点按再次试听';
     } finally {
       busy = false;
     }
@@ -288,7 +299,7 @@ function choose() {
   const img = photo(url(m.photo.blob));
   app.innerHTML =
     top('选择放松方式') +
-    `<section class="pick">${img}</section><div class="memo">${emblem(m.mood)} ${mood(m)}　${esc(m.text)}</div><div class="choices">${b('<div class="glass">' + img + '</div><h3>照片成曲　›</h3>划过照片，听见琴音<br>画好后，点「演奏一次」', 'draw')}${b('<div class="stacked">' + img + '</div><h3>景深重绘　›</h3>让照片变成一幅画<br>画好后，轻拖看远近', 'art')}</div>${b('先仅记入时间线', 'only', 'wide')}`;
+    `<section class="pick">${img}</section><div class="memo">${emblem(m.mood)} ${mood(m)}　${esc(m.text)}</div><div class="choices">${b('<div class="glass">' + img + '</div><h3>照片成曲　›</h3>划过照片，听见琴音<br>画好后，点「演奏一次」', 'draw')}${b('<div class="stacked">' + img + '</div><h3>光影漫游　›</h3>云端重绘照片<br>按住聚光，轻拖看远近', 'art')}</div>${b('先仅记入时间线', 'only', 'wide')}`;
   Object.assign(actions, { draw, art: () => repaint(), only: () => save(line) });
 }
 async function save(done) {
@@ -308,41 +319,200 @@ async function save(done) {
   done();
   $('#announcement').textContent = '已记入时间线';
 }
+let displayedWork;
+const pending = new Map();
+function musicContext({strokes,score,arrangement: mix}) {
+  const points = strokes.flatMap(s=>s.points);
+  const delta = points.at(-1).lum - points[0].lum;
+  const warmth = points.reduce((sum,p)=>sum+p.rgb[0]-p.rgb[2],0)/points.length;
+  const events = score.events;
+  const pitches = events.filter(e=>mix.melody && e.melody).map(e=>e.freq);
+  const up = pitches.some((v,i)=>v>pitches[i-1]), down = pitches.some((v,i)=>v<pitches[i-1]);
+  const voices = [];
+  if (pitches.length) voices.push('主旋律');
+  if (mix.harmony && events.some(e=>e.harmony && e.chordFreqs.length)) voices.push('和声');
+  if (mix.harmony && events.some(e=>e.cello && e.celloFreqs.length)) voices.push('低弦');
+  return {mode:'music',strokes:strokes.length,voices,
+    light:delta>.17?'从暗到亮':delta<-.17?'从亮到暗':'明暗相近',
+    tone:warmth>.09?'偏暖':warmth<-.09?'偏冷':'中性',
+    trend:!pitches.length?null:up?(down?'起伏':'上行'):down?'下行':'平稳'};
+}
+
+async function requestLines(record, facts, signal) {
+  const {blob} = await normalize(record.photo.blob,512,450000);
+  const image = await new Promise((resolve,reject)=>{
+    const reader = new FileReader();
+    reader.onerror = reject;
+    reader.onload = ()=>resolve(reader.result.split(',')[1]);
+    reader.readAsDataURL(blob);
+  });
+  const context = {...facts,source:'personal',imageRole:'original',mood:mood(record)||null,note:record.text||null};
+  const res = await fetch('/api/caption',{method:'POST',signal,headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({context,image})});
+  if (!res.ok) return null;
+  const result = await res.json();
+  return valid(result,context) ? result.lines : null;
+}
+
+function beginCaption(work,facts) {
+  if (!settings.ai || m.built) return;
+  const id = m.id, type = facts.mode, key = work.captionVersion = newId();
+  const controller = new AbortController();
+  pending.set(key,controller);
+  const timer = setTimeout(()=>controller.abort(),45000);
+  requestLines(m,facts,controller.signal).catch(()=>null).then(lines=>{
+    clearTimeout(timer);
+    if (!pending.delete(key) || work.captionEdited) return;
+    if (lines) {
+      work.aiLines = lines;
+      // If commit has already taken a snapshot, queue the merge behind it.
+      if (m?.id===id && m[type]===work) {
+        const cached = records.find(r=>r.id===id)?.[type];
+        if (cached?.captionVersion===key) cached.aiLines=lines;
+        if (saving || cached?.captionVersion===key)
+          mergeCaption(id,type,key,lines).catch(()=>{});
+      }
+    }
+    if (m?.id===id && m[type]===work && tab===type && $('.copy strong')) renderCaption(true);
+  });
+}
+function cancelCaption(work) {
+  const key = work?.captionVersion;
+  pending.get(key)?.abort();
+  pending.delete(key);
+}
+function renderCaption(fade=false) {
+  const node = $('.copy strong'), w=m[tab];
+  const waiting = pending.has(w.captionVersion);
+  node.classList.toggle('writing',waiting);
+  node.textContent = w.hidden ? '' : waiting ? '正在为你写下此刻…' : caption().replaceAll('<br>','\n');
+  if (fade && !reduced()) node.animate([{opacity:0},{opacity:1}],{duration:420});
+}
+
+function presentation() {
+  if (!window.WebGL2RenderingContext) return 'still';
+  return reduced() ? 'switch' : 'drag';
+}
+
+async function artStyle(blob,preferred) {
+  const bitmap = typeof createImageBitmap === 'function'
+    ? await createImageBitmap(blob)
+    : await imageAt(url(blob));
+  const canvas = document.createElement('canvas');
+  canvas.width=canvas.height=64;
+  const ctx=canvas.getContext('2d');
+  ctx.drawImage(bitmap,0,0,64,64);
+  bitmap.close?.();
+  return selectStyle(palette,ctx.getImageData(0,0,64,64).data,64,64,m.mood||'neutral',[],m.art?.style,preferred);
+}
+
 function studio(target, work, onState) {
+  let draftWork, fingerprint;
+  function prepare(data) {
+    if (work || !settings.ai || m.built) return;
+    const next = JSON.stringify([data.strokes,data.arrangement]);
+    if (fingerprint===next) return;
+    cancelCaption(draftWork);
+    draftWork = {};
+    fingerprint = next;
+    beginCaption(draftWork,musicContext(data));
+  }
   player = mountMusic({
     app: target,
     memory: m,
     photoUrl: url(m.photo.blob),
     work,
+    presetAudioUrl: m.built && work?.builtinTrack === streetWindTrack ? streetWindAudio : null,
     settings: { ...settings, reduced: reduced() },
     bar: work ? (t) => '<div hidden>' + t + '</div>' : top,
     button: (t, _, attrs) => `<button ${attrs}>${t}</button>`,
     banner: '',
     goBack: back,
     onState,
+    prepare,
     saveWork: (data) => {
-      m.music = data;
+      prepare(data);
+      m.music = Object.assign(draftWork || {},data);
       return save(() => finish('music'));
     },
   });
-  cleanup = player.cleanup;
+  const stop = player.cleanup;
+  cleanup = () => {
+    if (draftWork && draftWork !== m.music) cancelCaption(draftWork);
+    stop();
+  };
 }
 function draw() {
   page('draw', records.some((x) => x.id === m.id) ? () => review() : choose);
   studio(app);
 }
 
+function waitingLights(frame, signal) {
+  const image = frame.querySelector('img');
+  const lights = [];
+  let sample, scale;
+  function place(light) {
+    // Avoid the last two positions, including the light still fading out.
+    let x, y;
+    for (let n = 0; n < 20; n++) {
+      x = .14 + Math.random() * .72;
+      y = .12 + Math.random() * .76;
+      if (lights.every(p => Math.hypot(x - p.x, (y - p.y) * 4 / 3) > .34)) break;
+    }
+    light.x = x;
+    light.y = y;
+    const u = .5 + (x - .5) * 3 / (scale * image.naturalWidth);
+    const v = .5 + (y - .5) * 4 / (scale * image.naturalHeight);
+    const color = sample.at(u, v).rgb.map(c => Math.round(135 + c * 120));
+    const style = light.node.style;
+    style.left = x * 100 + '%';
+    style.top = y * 100 + '%';
+    style.width = 43 + Math.random() * 18 + '%';
+    style.setProperty('--glow', color.join(' '));
+  }
+  function startLights() {
+    sample = photoSampler(image);
+    scale = 1.12 * Math.max(3 / image.naturalWidth, 4 / image.naturalHeight);
+    if (lights.length) return;
+    const count = reduced() ? 1 : 2;
+    for (let j = 0; j < count; j++) {
+      const light = {node: document.createElement('span')};
+      light.node.className = 'waiting-light';
+      light.node.setAttribute('aria-hidden', 'true');
+      place(light);
+      lights.push(light);
+      light.node.addEventListener('animationiteration', () => place(light), {signal});
+      frame.append(light.node);
+    }
+  }
+  if (image.complete && image.naturalWidth) startLights();
+  else image.addEventListener('load', startLights, {signal});
+}
+
 async function repaint(item = null, preferred = '') {
+  let inflight;
   const previous = tab;
   const exit = records.some((x) => x.id === m.id) ? () => review(previous) : choose;
   page('wait', exit);
   const ctrl = new AbortController(),
     signal = ctrl.signal;
-  cleanup = () => ctrl.abort();
-  const show = (text, detail) =>
-    (app.innerHTML =
-      top('景深重绘') +
-      `<section class="pick">${photo(url(item?.cover || m.photo.blob))}</section><div id="palette"></div><h2>${text}</h2><p>${detail}</p>${b('取消重绘', 'back', 'secondary')}`);
+  const lines = ['先在这里停一会儿', '看看光落在了哪里', '慢慢呼一口气', '让目光在远处歇一歇'];
+  let lineIndex = 0;
+  app.innerHTML = top('光影漫游') +
+    `<section class="pick breathing">${photo(url(item?.cover || m.photo.blob))}</section>
+     <h2 class="pause-line">${lines[0]}</h2><p role="status">正在读取照片的光色</p>
+     ${b('取消重绘', 'back', 'secondary')}`;
+  waitingLights($('.breathing'), signal);
+  const timer = reduced() ? null : setInterval(() => {
+    if (document.hidden) return;
+    lineIndex = (lineIndex + 1) % lines.length;
+    $('.pause-line').textContent = lines[lineIndex];
+  }, 12000);
+  cleanup = () => {
+    clearInterval(timer);
+    ctrl.abort();
+    if (!item) cancelCaption(inflight);
+  };
   const post = async (path, blob) => {
     const res = await fetch('/api/' + path, {
       method: 'POST',
@@ -350,30 +520,33 @@ async function repaint(item = null, preferred = '') {
       body: blob,
       signal,
     });
-    if (!res.ok) throw Error();
+    if (!res.ok) throw Object.assign(new Error(), {status: res.status});
     return res;
   };
   try {
     if (!item) {
-      show('正在读取原照的光色', '原照会保留');
-      const clean = await normalize(m.photo.blob, 1200, 450000),
-        sampler = photoSampler(await imageAt(url(clean.blob)));
+      const clean = await normalize(m.photo.blob, 1200, 450000);
       signal.throwIfAborted();
-      show('正在重绘', '新画会在这里出现，原照会保留');
-      $('#palette').innerHTML = Array.from(
-        { length: 6 },
-        (_, n) =>
-          `<span style="background:rgb(${sampler.at((n + 0.5) / 6, 0.5).rgb.map((c) => Math.round(c * 255))})"></span>`,
-      ).join('');
+      const next = inflight = {};
+      if (settings.ai && !m.built) {
+        const style = await artStyle(clean.blob,preferred).catch(()=>null);
+        signal.throwIfAborted();
+        if (style) {
+          preferred = style.id;
+          beginCaption(next,{mode:'art',style:style.name,presentation:presentation(),depth:null});
+        }
+      }
+      $('.wait p').textContent = '正在重绘照片，原照会保留';
       const res = await post(
         'repaint?' +
           new URLSearchParams({ mood: m.mood || 'neutral', preferred, previous: m.art?.style || '' }),
         clean.blob,
       );
-      item = { cover: await res.blob(), style: res.headers.get('X-Art-Style') };
+      item = Object.assign(next,{ cover: await res.blob(), style: res.headers.get('X-Art-Style') });
     }
     signal.throwIfAborted();
-    show('正在分出远近层次', '重绘已完成，稍后可以轻拖查看');
+    $('.breathing img').src = url(item.cover);
+    $('.wait p').textContent = '重绘已完成，正在分出远近层次';
     item.depth = await (await post('depth', item.cover)).arrayBuffer();
     const data = unpack(item.depth),
       values = new Float32Array(data.packed),
@@ -389,13 +562,26 @@ async function repaint(item = null, preferred = '') {
     item.toneDelta = lightAt(item.near) - lightAt(item.far);
     signal.throwIfAborted();
     m.art = item;
-    await save(() => finish('art'));
-  } catch {
+    await save(() => {
+      if (signal.aborted) return;
+      finish('art');
+    });
+  } catch (error) {
     if (signal.aborted) return;
-    show(
-      item ? '景深暂未就绪' : '没能完成重绘',
-      item ? '新画已保留，可单独重试分层' : '原照还在，可以再试一次',
-    );
+    const reason = {
+      401: '请检查重绘服务的 API 密钥',
+      402: '请检查重绘服务的账户余额',
+      403: '重绘请求被拒绝，请检查访问权限',
+      429: '重绘请求过多，请稍后再试',
+      502: '重绘服务未返回可用图片，请检查服务日志',
+      503: '请检查重绘服务的接口与密钥配置',
+      504: '重绘等待超时，请稍后再试',
+    }[error.status];
+    clearInterval(timer);
+    ctrl.abort();
+    $('.breathing').classList.remove('breathing');
+    $('.pause-line').textContent = item ? '景深暂未就绪' : '没能完成重绘';
+    $('.wait p').textContent = item ? '新画已保留，可单独重试分层' : reason || '原照还在，可以再试一次';
     app.insertAdjacentHTML('beforeend', b(item ? '重试景深' : '重试重绘', 'retry', 'primary'));
     actions.retry = () => repaint(item, preferred);
   }
@@ -438,17 +624,18 @@ function sleeve(src, work, note = '') {
 function choice(w){return Number.isInteger(w.captionIndex)?w.captionIndex%3:Number(!!w.alt)}
 function caption() {
   const w = m[tab];
-  const lines = m.built
-    ? streetWords
-    : tab === 'art'
-      ? artWords(w, depth && Math.abs(Number($('#mesh')?.dataset.parallax)) > 1, reduced())
-      : musicWords(w).lines;
+  const interactive = depth && Math.abs(Number($('#mesh')?.dataset.parallax)) > 1;
+  const mode = !depth && !$('#mesh')?.dataset.failed ? presentation() : !interactive ? 'still' : reduced() ? 'switch' : 'drag';
+  const compatible = tab !== 'art' || valid({lines:w.aiLines},{mode:'art',presentation:mode});
+  const lines = m.built ? streetWords
+    : settings.ai && w.aiLines && compatible ? w.aiLines
+    : tab === 'art' ? artWords(w,interactive,reduced()) : musicWords(w).lines;
   return lines[choice(w)];
 }
 function copy() {
   if (tab === 'original') return '';
   const w = m[tab];
-  return `<div class="copy"><strong>${w.hidden ? '' : caption()}</strong>${b('换一句', 'change')}${b(w.hidden ? '显示配文' : '隐藏配文', 'hide')}</div>`;
+  return `<div class="copy"><strong aria-live="polite"></strong>${b('换一句', 'change')}${b(w.hidden ? '显示配文' : '隐藏配文', 'hide')}</div>`;
 }
 function finish(type, isReview = false, direct = false) {
   reviewing = isReview;
@@ -460,7 +647,7 @@ function finish(type, isReview = false, direct = false) {
   const music = type === 'music',
     art = type === 'art',
     original = !art && !music;
-  const tabs = [m.music && ['music', '成曲'], m.art && ['art', '景深'], ['original', '原照']].filter(Boolean);
+  const tabs = [m.music && ['music', '成曲'], m.art && ['art', '漫游'], ['original', '原照']].filter(Boolean);
   const title = isReview
     ? '<div class="segments">' +
       tabs.map(([key, t]) => b(t, key, key === type ? 'selected' : '')).join('') +
@@ -469,12 +656,14 @@ function finish(type, isReview = false, direct = false) {
       ? '街角的风'
       : music
         ? '照片成曲'
-        : '景深重绘';
+        : '光影漫游';
   const meta = `<div class="meta">${photo(url(m.photo.blob))}${source(m)}<span>${direct ? '完成后自动记录' : '✓ 已记入时间线'}</span></div>`;
   const media = music
     ? `<div class="album">${isReview ? '' : sleeve(url(m.photo.blob), m.built ? null : m.music, m.text)}<div id="engine"></div></div><div id="hint">${direct ? '栖光内置 · 轻松聆听' : isReview ? '' : reduced() ? '按重播，听完整一曲' : '向右抽出唱片，或点按重播'}</div>${b(i('play') + (direct ? '播放' : isReview ? '重播' : '重播 ' + time(m.music.duration)), 'play', 'pill replay')}`
     : art
-      ? `<div class="book">${photo(url(m.photo.blob), 'under')}<div class="paper"><div id="mesh">${photo(url(m.art.cover))}</div>${photo(url(m.photo.blob), 'original')}${b('↗', 'flip', 'fold')}</div></div><div class="controls">${b('静帧', 'angle', 'pill') + b('翻看原照', 'flip') + b(i('note') + ' 余韵', 'echo')}</div>`
+      ? `<div class="book">${photo(url(m.photo.blob), 'under')}<div class="paper"><div id="mesh">${photo(url(m.art.cover))}</div><div class="touch-light" aria-hidden="true"></div>${photo(url(m.photo.blob), 'original')}${b('↗', 'flip', 'fold')}</div></div>
+        <small class="roam-hint">按住聚光，松开让光散去</small>
+        <div class="controls">${b('静帧', 'angle', 'pill') + b('翻看原照', 'flip')}</div>`
       : photo(url(m.photo.blob), 'full');
   app.innerHTML =
     top(title, direct ? '' : b('···', 'more', 'more')) +
@@ -485,16 +674,21 @@ function finish(type, isReview = false, direct = false) {
         copy() +
         (isReview
           ? (m.text ? `<aside>当时记下<p>${esc(m.text)}</p></aside>` : '') +
-            (!m.built && !m.art ? b('＋ 也试试景深重绘', 'addArt', 'secondary') : '') +
+            (!m.built && !m.art ? b('＋ 光影漫游 · 云端重绘', 'addArt', 'secondary') : '') +
             (!m.built && !m.music ? b('＋ 也把它做成曲', 'addMusic', 'secondary') : '') +
             (music ? '<small>重播不会新增记录</small>' : b('返回时间线', 'line', 'primary'))
           : `<footer>${meta}<div>${art ? b(i('brush') + ' 换一种画法', 'style') : b(i('download') + ' 导出作品', 'more')}${b('查看时间线 ›', 'line', 'outline')}</div></footer>`));
+  if (!direct && !original) { displayedWork = m[type]; renderCaption(); }
   for (const [key] of tabs) actions[key] = () => review(key);
   async function edit(prop) {
     const rev = version,
       record = m,
       work = record[tab],
       old = { alt: work.alt, hidden: work.hidden, captionIndex:work.captionIndex };
+    if (pending.has(work.captionVersion)) {
+      cancelCaption(work);
+      work.captionEdited = true;
+    }
     if (prop==='alt'){
       work.captionIndex=(choice(work)+1)%3
       work.alt=work.captionIndex===1
@@ -507,7 +701,7 @@ function finish(type, isReview = false, direct = false) {
       throw e;
     }
     records = records.map((x) => (x.id === record.id ? structuredClone(record) : x));
-    if (version === rev) $('.copy').outerHTML = copy();
+    if (version === rev) { $('.copy').outerHTML = copy(); renderCaption(); }
   }
   Object.assign(actions, {
     more,
@@ -605,103 +799,129 @@ function review(type = m.music ? 'music' : m.art ? 'art' : 'original') {
   finish(type, true);
 }
 async function mountBook() {
-  const book = $('.book'),
-    paper = $('.paper'),
-    mesh = $('#mesh');
-  const angle = $('[data-do=angle]');
+  const book = $('.book'), paper = $('.paper'), mesh = $('#mesh');
+  const angle = $('[data-do=angle]'), hint = $('.roam-hint'), glow = $('.touch-light');
   angle.disabled = true;
-  let flipped = false,
-    hold,
-    timer,
-    start,
-    x = 0,
-    y = 0,
-    renderer,
-    echo;
-  function flip(v) {
-    book.classList.toggle('flipped', v);
-    $('.controls').classList.toggle('turned', v);
-    $('.controls [data-do=flip]').textContent = v ? '翻回画页' : '翻看原照';
-  }
+  let flipped = false, start, renderer, echo, fade, x = 0, y = 0;
   actions.flip = () => {
     flipped = !flipped;
-    flip(flipped);
+    book.classList.toggle('flipped', flipped);
+    $('.controls').classList.toggle('turned', flipped);
+    $('.controls [data-do=flip]').textContent = flipped ? '翻回画页' : '翻看原照';
+    hint.hidden = flipped;
+    syncMotion();
   };
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  const clamp = (v, limit = 1) => Math.max(-limit, Math.min(limit, v));
+  let paused = false, frame, last, phase = 0, light = 0, transition, tiltX = 0, tiltY = 0;
+  function draw(nx, ny) {
+    x = clamp(nx);
+    y = clamp(ny, .76);
+    renderer.render(x, y, light);
+  }
+  function animate(now) {
+    const dt = last == null ? 0 : now - last;
+    last = now;
+    phase += dt * 2 * Math.PI / 7200;
+    const t = Math.min(1, (transition.elapsed += dt) / 850);
+    const blend = t * t * (3 - 2 * t);
+    light = interpolate(transition.light, (1 - Math.cos(phase)) / 2);
+    draw(interpolate(transition.x, Math.sin(phase) + tiltX),
+         interpolate(transition.y, .65 * Math.cos(phase) + tiltY));
+    function interpolate(from, to) { return from + (to - from) * blend; }
+    frame = requestAnimationFrame(animate);
+  }
+  function syncMotion() {
+    cancelAnimationFrame(frame);
+    last = null;
+    if (angle.disabled) return;
+    hint.textContent = reduced() ? '按住聚光，松开散去' : '按住聚光，松开散去 · 轻拖看远近';
+    angle.textContent = reduced() ? '切换视角' : paused ? '继续漫游' : '暂停漫游';
+    if (paused || reduced() || document.hidden || start || book.classList.contains('flipped')) return;
+    transition = { x, y, light, elapsed: 0 };
+    frame = requestAnimationFrame(animate);
+  }
   actions.angle = () => {
-    x = x > 0 ? -1 : 1;
-    depth?.render(x, 0);
+    if (reduced()) return draw(x > 0 ? -1 : 1, 0);
+    paused = !paused;
+    syncMotion();
   };
-  const echoButton=$('[data-do=echo]')
-  let waiting=false
-  function echoState(label,pressed=false,loading=false){
-    if(!echoButton.isConnected)return
-    echoButton.setAttribute('aria-pressed',String(pressed))
-    echoButton.setAttribute('aria-busy',String(loading))
-    echoButton.setAttribute('aria-label','余韵 · '+label)
-    echoButton.setAttribute('aria-live','polite')
-    echoButton.disabled=loading
-    echoButton.innerHTML=(label==='余韵'?i('note'):'')+label
-  }
-  echoState('余韵')
-  actions.echo=async()=>{
-    if(waiting)return
-    if(echo&&!echo.paused){echo.pause();echoState('余韵');return}
-    waiting=true;echoState('准备中',false,true);unlockAudio()
+  document.addEventListener('visibilitychange', syncMotion);
+  motion.addEventListener('change', syncMotion);
+  // Keep the previous soundtrack available only as an explicit menu action.
+  let waiting = false;
+  actions.echoLabel = () => waiting ? '余韵准备中' : echo && !echo.paused ? '暂停余韵' : '播放余韵';
+  actions.echo = async () => {
+    if (waiting) return;
+    if (echo && !echo.paused) return echo.pause();
+    waiting = true;
     try {
-      const item=m.music?m:await builtin()
-      if(!item||!book.isConnected)return
-      if(!echo){
-        const w=item.music
-        const file=await audioEngine.renderFrozenScoreToWav(w.score,w.arrangement)
-        if(!book.isConnected)return
-        echo=new Audio(url(file.blob))
-        echo.onpause=echo.onended=()=>echoState('余韵')
+      unlockAudio();
+      if (!echo) {
+        const work = m.music;
+        if (!work || (m.built && work.builtinTrack === streetWindTrack)) {
+          echo = new Audio(streetWindAudio);
+        } else {
+          const file = await audioEngine.renderFrozenScoreToWav(work.score, work.arrangement);
+          if (!book.isConnected) return;
+          echo = new Audio(url(file.blob));
+        }
       }
-      await echo.play()
-      if(!book.isConnected){echo.pause();return}
-      echoState('暂停',true)
-    } catch {echoState('重试')}
-    finally {waiting=false}
-  }
+      await echo.play();
+      if (!book.isConnected) echo.pause();
+    } catch {
+      if (book.isConnected) toast('余韵暂未播起，请再试一次');
+    } finally {
+      waiting = false;
+    }
+  };
   let origin;
   function tilt(e) {
-    if (!depth || start || flipped || e.beta == null || e.gamma == null || reduced()) return;
+    if (!depth || paused || document.hidden || start || flipped || e.beta == null || e.gamma == null || reduced()) return;
     origin ??= [e.gamma, e.beta];
     const delta = (n) => Math.max(-1, Math.min(1, n / 15));
-    depth.render(delta(e.gamma - origin[0]), delta(e.beta - origin[1]));
+    tiltX = .25 * delta(e.gamma - origin[0]);
+    tiltY = .15 * delta(e.beta - origin[1]);
   }
-  if (settings.tilt && !reduced()) window.addEventListener('deviceorientation', tilt);
+  if (settings.tilt) window.addEventListener('deviceorientation', tilt);
   cleanup = () => {
+    cancelAnimationFrame(frame);
+    document.removeEventListener('visibilitychange', syncMotion);
+    motion.removeEventListener('change', syncMotion);
     window.removeEventListener('deviceorientation', tilt);
-    clearTimeout(timer);
+    clearTimeout(fade);
     renderer?.dispose();
     echo?.pause();
   };
-  paper.oncontextmenu = (e) => e.preventDefault();
-  paper.onpointerdown = (e) => {
-    if (e.clientX < 24 || e.target.closest('button') || flipped) return;
+  function placeLight(e) {
+    const rect = mesh.getBoundingClientRect();
+    glow.style.setProperty('--x', (e.clientX - rect.left) + 'px');
+    glow.style.setProperty('--y', (e.clientY - rect.top) + 'px');
+  }
+  paper.oncontextmenu = e => e.preventDefault();
+  paper.onpointerdown = e => {
+    if (start || e.clientX < 24 || e.button !== 0 || e.target.closest('button') || flipped) return;
     paper.setPointerCapture(e.pointerId);
-    start = [e.clientX, e.clientY, x, y];
-    timer = setTimeout(() => {
-      hold = true;
-      flip(true);
-    }, 450);
+    clearTimeout(fade);
+    start = {id: e.pointerId, left: e.clientX, top: e.clientY, x, y, time: performance.now()};
+    syncMotion();
+    placeLight(e);
+    glow.classList.add('gather');
   };
-  paper.onpointermove = (e) => {
-    if (!start || hold) return;
-    const dx = e.clientX - start[0],
-      dy = e.clientY - start[1];
-    if (Math.hypot(dx, dy) > 5) clearTimeout(timer);
-    if (reduced() || angle.disabled) return;
-    const clamp = (n) => Math.max(-1, Math.min(1, n));
-    x = clamp(start[2] + dx / 95);
-    y = clamp(start[3] + dy / 95);
-    depth?.render(x, y);
+  paper.onpointermove = e => {
+    if (start?.id !== e.pointerId) return;
+    placeLight(e);
+    if (reduced() || !depth) return;
+    draw(start.x + (e.clientX - start.left) / 82, start.y + (e.clientY - start.top) / 95);
   };
-  paper.onpointerup = paper.onpointercancel = () => {
-    clearTimeout(timer);
-    if (hold) flip(false);
-    hold = start = null;
+  paper.onpointerup = paper.onpointercancel = paper.onlostpointercapture = e => {
+    if (start?.id !== e.pointerId) return;
+    // Keep a short tap visible even when both events arrive in the same frame.
+    const delay = Math.max(0, 380 - (performance.now() - start.time));
+    fade = setTimeout(() => glow.classList.remove('gather'), delay);
+    start = null;
+    if (x || y) phase = Math.atan2(x, y / .65);
+    syncMotion();
   };
   try {
     renderer = createDepth();
@@ -710,13 +930,15 @@ async function mountBook() {
     depth = renderer;
     mesh.replaceChildren(renderer.canvas);
     mesh.dataset.parallax = projection.relative[0];
-    if (Math.abs(projection.relative[0]) > 1) {
-      angle.disabled = false;
-      angle.textContent = reduced() ? '切换视角' : '↔ 轻拖看远近';
-      $('.copy strong').innerHTML = m.art.hidden ? '' : caption();
-    }
+    angle.disabled = false;
+    renderCaption();
+    syncMotion();
   } catch {
-    if (book.isConnected) toast('当前设备暂用静帧显示');
+    if (book.isConnected) {
+      mesh.dataset.failed = 'true';
+      renderCaption();
+      toast('当前设备暂用静帧显示');
+    }
   }
 }
 function download(src, name) {
@@ -728,6 +950,7 @@ function download(src, name) {
 function more() {
   const items = {};
   if(m[tab]?.hidden)items['显示配文']=actions.hide;
+  if (tab === 'art') items[actions.echoLabel()] = actions.echo;
   if (tab === 'art' && reviewing) items['换一种画法'] = actions.style;
   if (tab === 'music') {
     items['导出音频（WAV）'] = async () => {
@@ -748,6 +971,7 @@ function more() {
         '确认删除',
       )
     ) {
+      cancelCaption(m[tab]);
       await remove('memories', m.id);
       records = records.filter((x) => x.id !== m.id);
       line();
@@ -815,7 +1039,7 @@ function line() {
     modal(
       '筛选时间线',
       Object.fromEntries(
-        ['全部', '成曲', '景深', '内置'].map((t, j) => [
+        ['全部', '成曲', '漫游', '内置'].map((t, j) => [
           t,
           () => {
             filter = ['', 'music', 'art', 'built'][j];
@@ -827,7 +1051,7 @@ function line() {
   if (records.length < 2) filter = '';
   const today=new Date(),yesterday=new Date()
   yesterday.setDate(today.getDate()-1)
-  const label={music:'成曲',art:'景深',built:'内置'}[filter]
+  const label={music:'成曲',art:'漫游',built:'内置'}[filter]
   let last = '',
     html = '';
   for (const x of records.sort((a, b) => b.created - a.created)) {
@@ -843,7 +1067,7 @@ function line() {
       review();
     };
     html += b(
-      `<time>${hm(x.created)}</time><div class="thumb ${x.music ? 'vinyl' : ''}">${photo(url(x.art?.cover || x.photo.blob))}</div><div><strong>${x.built ? i('sun') + ' 街角的风' : emblem(x.mood) + (mood(x) || '我的照片')}</strong><small>${x.built ? '栖光内置' : esc(x.text)}</small><small>${x.music ? '<span class="duration"><svg viewBox="0 0 34 16" aria-hidden="true"><path stroke="currentColor" stroke-linecap="round" stroke-width="2" d="M2 7v2m4-5v8m4-10v12m4-9v6m4-8v10m4-7v4m4-6v8m4-5v2"/></svg>' + time(x.music.duration) + '</span>' : ''}${x.art ? '<span class="depth-tag">' + i('layers') + ' 景深</span>' : ''}</small></div>`,
+      `<time>${hm(x.created)}</time><div class="thumb ${x.music ? 'vinyl' : ''}">${photo(url(x.art?.cover || x.photo.blob))}</div><div><strong>${x.built ? i('sun') + ' 街角的风' : emblem(x.mood) + (mood(x) || '我的照片')}</strong><small>${x.built ? '栖光内置' : esc(x.text)}</small><small>${x.music ? '<span class="duration"><svg viewBox="0 0 34 16" aria-hidden="true"><path stroke="currentColor" stroke-linecap="round" stroke-width="2" d="M2 7v2m4-5v8m4-10v12m4-9v6m4-8v10m4-7v4m4-6v8m4-5v2"/></svg>' + time(x.music.duration) + '</span>' : ''}${x.art ? '<span class="depth-tag">' + i('layers') + ' 漫游</span>' : ''}</small></div>`,
       'r' + x.id,
       'row',
     );
@@ -886,6 +1110,10 @@ function config() {
           return toast('未开启倾斜权限');
       }
       settings[key] = !settings[key];
+      if (key==='ai' && !settings.ai) {
+        pending.forEach(c=>c.abort());
+        pending.clear();
+      }
       await put('preferences', settings);
       config();
     };
@@ -896,6 +1124,8 @@ function config() {
   }
   app.innerHTML =
     '<header><h1>设置</h1></header><h3>声音与画面</h3><section>' +
+    toggle('ai', 'AI 实时配文') +
+    '<div class="ai-info">生成专属配文时会发送去元数据的缩略图、所选心情与随笔。</div>' +
     toggle('sound', i('volume') + ' 默认开启声音') +
     b(i('play') + ' 声音试听<span class="end">播放 ›</span>', 'listen', 'option') +
     toggle('reduce', '≋ 减少动态效果') +
@@ -938,7 +1168,7 @@ function config() {
     storage: () => modal('本机保存了 ' + records.length + ' 条记录', { 查看时间线: line }),
     privacy: () =>
       modal(
-        '照片与随笔保存在本机浏览器。选择重绘时会把去除元数据的图像与可选心情交由网关处理。随笔不会随作品导出。',
+        '照片与随笔保存在本机浏览器。选择重绘时会把去除元数据的图像与可选心情交由网关处理。开启 AI 实时配文时会发送去元数据的缩略图、所选心情、随笔和创作摘要。随笔不会随作品导出。',
         {},
       ),
     clear: async () => {

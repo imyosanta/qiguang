@@ -400,17 +400,45 @@ textarea {
   margin: 12px 0 6px;
 }
 .wait .pick {
-  height: 45svh;
+  width: min(100%, 36svh);
+  height: auto;
+  aspect-ratio: 3 / 4;
+  margin: 3svh auto;
+  box-shadow: 0 14px 36px #10274338;
 }
 .wait p {
-  margin: 14px auto 42px;
+  margin: 8px auto 3svh;
+  font-size: .92rem;
 }
-#palette span {
-  display: inline-block;
-  width: 15px;
-  height: 15px;
-  border-radius: 50%;
-  margin: 25px 5px;
+.wait .pause-line {
+  font-size: 1.24rem;
+  font-weight: 500;
+  letter-spacing: .06em;
+  margin: 0;
+}
+.wait .breathing img {
+  transform: scale(1.12);
+  filter: blur(7px) brightness(.7);
+  animation: drift-in 2.5s ease-out;
+}
+.wait .breathing .waiting-light {
+  position: absolute;
+  aspect-ratio: 1;
+  translate: -50% -50%;
+  pointer-events: none;
+  background: radial-gradient(closest-side, rgb(var(--glow) / .98), rgb(var(--glow) / .46) 22%, transparent 100%);
+  mix-blend-mode: screen;
+  animation: slow-glow 9s ease-in-out infinite both;
+}
+.wait .breathing .waiting-light + .waiting-light {
+  animation-delay: 4.5s;
+}
+@keyframes slow-glow {
+  0%, 4%, 96%, 100% { opacity: 0; transform: scale(.6); }
+  50% { opacity: .95; transform: scale(1.1); }
+}
+@keyframes drift-in {
+  from { filter: none; transform: scale(1); }
 }
 .segments {
   display: inline-flex;
@@ -1133,6 +1161,27 @@ dialog video {
 .draw .stage {
   width: min(calc(100% - 8px), 40.5svh);
 }
+.draw .stage.soft-focus .photo-layer {
+  border-radius: 0;
+  transform: scale(1.08);
+  filter: blur(clamp(3px, 0.56svh, 7px)) brightness(.94);
+  animation: photo-focus 1.45s cubic-bezier(.4, 0, .2, 1);
+}
+.draw .photo-bloom {
+  mix-blend-mode: screen;
+  filter: blur(clamp(2px, .38svh, 5px)) saturate(1.22);
+  opacity: .86;
+  animation: photo-glow 1.45s ease-in-out;
+}
+@keyframes photo-focus {
+  0%, 12% { transform: scale(1); filter: blur(0) brightness(1); }
+}
+@keyframes photo-glow {
+  0%, 20% { opacity: 0; }
+}
+.draw .photo-layer.concealed + .photo-bloom {
+  visibility: hidden;
+}
 .settings p {
   display: none;
 }
@@ -1549,7 +1598,55 @@ body.night:has(.populated){background:#192c40}
 .night .switch{background:#667788}
 .night .option .switch:before{background:#e1edf7}
 .night .settings .option{border-bottom:1px solid #ffffff22}
-.controls [data-do=echo]{min-width:4.3em}
+.art .book {
+  aspect-ratio: .84;
+  width: min(94%, 40svh);
+  margin: 1.8svh auto 1.6svh;
+}
+.art .book:not(.flipped) .paper {
+  transform: none;
+}
+.finish.art #mesh {
+  animation: arrive 1.8s ease-out;
+}
+@keyframes arrive {
+  from { filter: blur(9px) brightness(.72); }
+}
+.touch-light {
+  position: absolute;
+  inset: 7px;
+  pointer-events: none;
+  overflow: hidden;
+  background: radial-gradient(circle at var(--x, 50%) var(--y, 50%), transparent 3%, #1a22341a 26%, #101b2c55 90%);
+  opacity: 0;
+  transition: opacity 1.65s ease-out;
+}
+.touch-light.gather {
+  opacity: 1;
+  transition: opacity .4s ease-out;
+}
+.touch-light::before {
+  content: '';
+  position: absolute;
+  top: var(--y);
+  left: var(--x);
+  width: 72%;
+  aspect-ratio: 1;
+  background: radial-gradient(closest-side, #fff 0%, #fffbe5 4%, #fff5d7bf 10%, #ffd17373 23%, #ffdb9540 45%, transparent 100%);
+  transform: translate(-50%, -50%) scale(1.5);
+  transition: transform 1.8s ease-out;
+}
+.touch-light.gather::before {
+  transform: translate(-50%, -50%) scale(.66);
+  transition: transform 2.6s ease-out;
+}
+.roam-hint {
+  display: block;
+  text-align: center;
+  font-size: .83rem;
+  margin: 0 0 .7svh;
+}
+.roam-hint[hidden] { display: none; }
 @media(max-width:380px){
  .review .segments button{padding-inline:8px}
  .controls{gap:0}
@@ -1558,3 +1655,8 @@ body.night:has(.populated){background:#192c40}
 .album:not(.out) .track-label {display:none}
 .album .lettering span,.album .lettering small,.album .lettering strong {background:#0a1524cf}
 .album .lettering small {line-height:1.4}
+
+.settings .ai-info { padding: 0 1rem .8rem; font-size: .86rem; line-height: 1.55; text-align: left; }
+#app .copy { max-width: 100%; min-width: 0; flex-shrink: 0; }
+#app .copy strong { white-space: pre-line; overflow-wrap: anywhere; height: auto; max-height: none; }
+.copy .writing { opacity: .64; font-weight: 400; }

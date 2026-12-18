@@ -44,11 +44,284 @@ function notesFor(score, strokes, arrangement) {
   return notes.sort((a, b) => a.time - b.time);
 }
 
+// Match the visible cover crop, without altering the samples used for sound.
+function photoLight(photo, sampler) {
+  const scale = 1.08 * Math.max(300 / photo.width, 400 / photo.height);
+  const at = (x, y) => sampler.at(.5 + (x - 150) / (photo.width * scale), .5 + (y - 200) / (photo.height * scale));
+
+  // Extract highlights before defocus. The wider exposure map suppresses
+  // flat bright areas (sky) while retaining small windows and reflections.
+  const bloom = document.createElement('canvas');
+  bloom.className = 'photo-bloom';
+  bloom.setAttribute('aria-hidden', 'true');
+  const w = 300, h = 400;
+  bloom.width = w;
+  bloom.height = h;
+  const context = bloom.getContext('2d', {willReadFrequently: true});
+  const width = photo.width * scale, height = photo.height * scale;
+  context.drawImage(photo, (w - width) / 2, (h - height) / 2, width, height);
+  const highlights = context.getImageData(0, 0, w, h);
+  const pixels = highlights.data;
+  const small = document.createElement('canvas');
+  small.width = 15;
+  small.height = 20;
+  const low = small.getContext('2d');
+  low.imageSmoothingQuality = 'high';
+  low.drawImage(bloom, 0, 0, small.width, small.height);
+  context.drawImage(small, 0, 0, w, h);
+  const exposure = context.getImageData(0, 0, w, h).data;
+  // Compare like with like so a flat blue sky doesn't outshine white snow.
+  const intensity = (data, i) => {
+    const r = data[i], g = data[i + 1], b = data[i + 2];
+    return .75 * (.21 * r + .72 * g + .07 * b) + .25 * Math.max(r, g, b);
+  };
+  const light = (x, y) => {
+    const i = 4 * (clamp(y, 0, h - 1) * w + clamp(x, 0, w - 1));
+    return intensity(exposure, i);
+  };
+  for (let i = 0; i < pixels.length; i += 4) {
+    const peak = intensity(pixels, i);
+    // Check the brighter side of edges to avoid a white outline along the skyline.
+    const x = (i / 4) % w, y = Math.floor(i / (4 * w));
+    const nearby = Math.max(light(x, y), light(x - 16, y), light(x + 16, y), light(x, y - 16), light(x, y + 16));
+    const strength = clamp((peak - 65) / 120) * clamp((peak - nearby - 8) / 110) * .68;
+    for (let k = i; k < i + 3; k++) pixels[k] *= strength;
+  }
+  context.putImageData(highlights, 0, 0);
+
+  // Combine a narrow luminous core and a wider halo from the same pixels.
+  for (const [size, amount] of [[60, .68], [21, .68], [9, .32]]) {
+    small.width = size;
+    small.height = size * 4 / 3;
+    low.imageSmoothingQuality = 'high';
+    low.drawImage(bloom, 0, 0, small.width, small.height);
+    context.globalCompositeOperation = 'lighter';
+    context.globalAlpha = amount;
+    context.drawImage(small, 0, 0, w, h);
+  }
+
+  // A single luminous tint per stroke, averaged around the touch-down point.
+  const colors = new WeakMap();
+  function inkFor(start) {
+    if (colors.has(start)) return colors.get(start);
+    const rgb = [0, 0, 0];
+    for (const dx of [-5, 0, 5]) {
+      for (const dy of [-5, 0, 5]) {
+        const sample = at(start.x * 300 + dx, start.y * 400 + dy);
+        for (let k = 0; k < 3; k++) rgb[k] += sample.rgb[k] / 9;
+      }
+    }
+    const peak = Math.max(...rgb);
+    const channels = rgb.map(v => Math.round(255 * (1 - .68 * (peak - v) / Math.max(.22, peak))));
+    const color = 'rgb(' + channels.join(',') + ')';
+    colors.set(start, color);
+    return color;
+  }
+  return {bloom, inkFor};
+}
+
+// Build a staff in 300 × 400 stage coordinates. Equal-distance samples keep
+// the staff smooth even when a phone sends irregular batches of touch events.
+function staffGeometry(points, fade = true) {
+  const first = points[0];
+  const samples = [{ x: first.x * 300, y: first.y * 400, index: 0 }];
+  let distance = 0, next = 3;
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i];
+    const dx = (b.x - a.x) * 300, dy = (b.y - a.y) * 400;
+    const length = Math.hypot(dx, dy);
+    for (; next <= distance + length; next += 3) {
+      const t = (next - distance) / length;
+      samples.push({ x: a.x * 300 + dx * t, y: a.y * 400 + dy * t, index: i - 1 + t });
+    }
+    distance += length;
+  }
+  const end = points.at(-1);
+  samples.push({ x: end.x * 300, y: end.y * 400, index: points.length - 1 });
+  const last = samples.length - 1;
+  for (let pass = 0; pass < 3; pass++) {
+    let previous = samples[0];
+    for (let j = 1; j < last; j++) {
+      const p = samples[j], after = samples[j + 1];
+      samples[j] = { x: (previous.x + 2 * p.x + after.x) / 4, y: (previous.y + 2 * p.y + after.y) / 4, index: p.index };
+      previous = p;
+    }
+  }
+  // Narrow the staff through tight turns instead of letting the rails spike.
+  for (let j = 0; j <= last; j++) {
+    const left = Math.max(0, j - 4), right = Math.min(last, j + 4);
+    const a = samples[left], b = samples[right], p = samples[j];
+    const dx = b.x - a.x, dy = b.y - a.y;
+    p.angle = Math.atan2(dy, dx);
+    // Keep all five lines at full spacing through the final partial sample.
+    p.width = right === last ? 1 : Math.min(1, Math.hypot(dx, dy) / ((right - left) * 3));
+  }
+  // Distance along the curve, not screen position, determines the fade.
+  // Keep a faint trace beyond the tail and batch those older rails together.
+  const tail = fade ? 150 : 0;
+  const opacity = j => tail ? .45 + .55 * Math.max(0, 1 - (last - j) / tail) ** 2 : 1;
+  const rails = [];
+  // Anchor section boundaries to the start so joins stay put as the pen moves.
+  const split = fade ? Math.max(0, Math.floor((last - tail) / 6) * 6) : last;
+  for (let start = 0; start < last;) {
+    const stop = start < split ? split : Math.min(last, start + 6);
+    rails.push({path: new Path2D(), stop, alpha: opacity((start + stop) / 2)});
+    start = stop;
+  }
+  for (let line = -2; line <= 2; line++) {
+    let section = 0;
+    for (let j = 0; j <= last; j++) {
+      const p = samples[j];
+      const taper = Math.min(1, (j + 1) / 6);
+      const offset = line * 4 * p.width * taper;
+      const x = p.x - offset * Math.sin(p.angle), y = p.y + offset * Math.cos(p.angle);
+      if (j) rails[section].path.lineTo(x, y);
+      else rails[section].path.moveTo(x, y);
+      if (j === rails[section].stop && j < last) rails[++section].path.moveTo(x, y);
+    }
+  }
+  return {rails, samples, opacity};
+}
+
+const clef = new Path2D('M -1 5 C -7 0 1 -4 4 0 C 9 8 -4 13 -6 5 C -9 -3 7 -6 2 -16 C -1 -13 -2 -10 -1 -5 L 2 12 Q 2 17 -2 16 Q -5 15 -3 13');
+const flag = new Path2D('M0 0 Q1 3 4 5 Q7 8 4 13 Q5 8 2 7 L0 6Z');
+
+// Reserve room for glyphs even when a stroke curls back across itself.
+function reserveNote(occupied, p) {
+  const col = Math.floor(p.x / 21), row = Math.floor(p.y / 21);
+  for (let x = col - 1; x <= col + 1; x++) {
+    for (let y = row - 1; y <= row + 1; y++) {
+      const other = occupied.get(y * 32 + x);
+      if (other && Math.hypot(p.x - other.x, p.y - other.y) < 21) return false;
+    }
+  }
+  occupied.set(row * 32 + col, p);
+  return true;
+}
+
+function drawStaff(ctx, geometry, ink, pitchAt, occupied) {
+  const {rails, samples, opacity} = geometry;
+  ctx.save();
+  ctx.lineJoin = 'round';
+  ctx.strokeStyle = ctx.fillStyle = ink;
+  ctx.shadowColor = ink;
+  ctx.shadowBlur = 7;
+  ctx.lineWidth = 2;
+  for (const {path, alpha, stop} of rails) {
+    ctx.lineCap = stop === samples.length - 1 ? 'butt' : 'round';
+    ctx.globalAlpha = .13 * alpha;
+    ctx.stroke(path);
+  }
+  // A small neutral shadow keeps the fine lines visible over bright skies.
+  ctx.shadowColor = 'rgba(16,28,46,.8)';
+  ctx.shadowBlur = 2;
+  ctx.lineWidth = .78;
+  for (const {path, alpha, stop} of rails) {
+    ctx.lineCap = stop === samples.length - 1 ? 'butt' : 'round';
+    ctx.globalAlpha = .73 * alpha;
+    ctx.stroke(path);
+  }
+  ctx.lineCap = 'round';
+  const showClef = samples.length > 22 && samples[8].width > .88 && reserveNote(occupied, samples[8]);
+  if (showClef) {
+    const p = samples[8];
+    ctx.save();
+    ctx.globalAlpha = opacity(8);
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.angle);
+    ctx.lineWidth = 1.55;
+    ctx.stroke(clef);
+    ctx.beginPath();
+    ctx.arc(-2.5, 13.7, 1.65, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+  for (let j = showClef ? 17 : 7; j < samples.length - 3; j += 10) {
+    const p = samples[j];
+    if (p.width < .82 || !reserveNote(occupied, p)) continue;
+    const pitch = pitchAt(p);
+    const y = (4 - pitch) * 2;
+    ctx.save();
+    ctx.globalAlpha = opacity(j);
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.angle);
+    ctx.translate(0, y);
+    if (y < 0) ctx.rotate(Math.PI);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, 3.45, 2.28, -.38, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.lineWidth = 1.22;
+    ctx.beginPath();
+    ctx.moveTo(2.78, -.7);
+    ctx.lineTo(2.78, -15);
+    ctx.stroke();
+    if (j % 4 < 2) {
+      ctx.translate(2.78, -15);
+      if (y < 0) ctx.scale(-1, 1);
+      ctx.fill(flag);
+    }
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+// The guide paints only on the preview canvas. It never creates input or audio.
+function gesturePreview(ctx, canvas, ink) {
+  const pointAt = t => ({x: .19 + .59 * t, y: .53 - .09 * Math.sin(t * 1.75 * Math.PI) - .08 * t});
+  const points = Array.from({length: 65}, (_, j) => pointAt(j / 64));
+  const hand = new Path2D('M -3 14 L -3 0 C -3 -4 3 -4 3 0 L 3 9 Q 6 6 9 10 Q 13 8 15 12 Q 21 10 21 17 L 20 26 L 17 33 L 2 33 L -9 20 Q -13 14 -8 14 L -3 18 Z');
+  const demo = staffGeometry(points, false);
+  let request;
+  const start = performance.now() + 1350;
+  function frame(now) {
+    const t = now - start;
+    if (t >= 0) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (t >= 3000) {
+        canvas.style.opacity = '';
+        return;
+      }
+      const f = clamp((t - 350) / 1950);
+      const tip = pointAt(f * f * (3 - 2 * f));
+      const x = tip.x * 300, y = tip.y * 400;
+      canvas.style.opacity = String(Math.min(1, t / 300, (3000 - t) / 500));
+      ctx.save();
+      ctx.scale(canvas.width / 300, canvas.height / 400);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, 0, x, 400);
+      ctx.clip();
+      drawStaff(ctx, demo, ink, p => 2 + Math.round(4 * (.62 - p.y / 400) / .25), new Map());
+      ctx.restore();
+      ctx.translate(x, y);
+      ctx.shadowColor = 'rgba(10,26,46,.55)';
+      ctx.shadowBlur = 5;
+      ctx.strokeStyle = 'white';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, 10 + 3 * Math.sin(f * Math.PI), 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.rotate(-.32);
+      ctx.fillStyle = 'rgba(255,255,255,.96)';
+      ctx.fill(hand);
+      ctx.restore();
+    }
+    request = requestAnimationFrame(frame);
+  }
+  request = requestAnimationFrame(frame);
+  return () => {
+    cancelAnimationFrame(request);
+    canvas.style.opacity = '';
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  };
+}
+
 export function mountMusic({
   app,
   memory,
   photoUrl,
   work,
+  presetAudioUrl,
   settings,
   example,
   bar,
@@ -56,6 +329,7 @@ export function mountMusic({
   banner,
   goBack,
   showSource,
+  prepare,
   saveWork,
   onState = () => {},
 }) {
@@ -75,6 +349,8 @@ export function mountMusic({
     image = get('.photo-layer'),
     trace = get('.trace'),
     ctx = trace.getContext('2d');
+  const staffCache = new WeakMap();
+  let clearGuide;
   const seek = get('.seek input'),
     media = new Audio();
   media.preload = 'auto';
@@ -90,7 +366,8 @@ export function mountMusic({
     redo = [],
     score = work?.score || null,
     field = work?.field || null;
-  let sampler = null,
+  let inkFor = null,
+    sampler = null,
     features = null,
     mode = score ? 'silk' : 'photo',
     drawing = null,
@@ -203,8 +480,42 @@ export function mountMusic({
     if (!drawing && mode === 'silk') return;
     const list = strokes.map((stroke, i) => (i === replaceIndex && drawing ? drawing : stroke));
     if (drawing && replaceIndex < 0) list.push(drawing);
+    const occupied = new Map();
+    if (!work) for (const {points} of list) {
+      reserveNote(occupied, {x: points[0].x * 300, y: points[0].y * 400});
+    }
+    const melody = score?.events.filter(event => event.melody);
     for (const [index, stroke] of list.entries()) {
       const currentStroke = stroke === drawing;
+      if (!work) {
+        const {points} = stroke;
+        const ink = inkFor(points[0]);
+        const geometry = staffCache.get(stroke) || staffGeometry(points);
+        if (!currentStroke) staffCache.set(stroke, geometry);
+        const from = penEnds[index - 1] || 0;
+        const to = penEnds[index] || 1;
+        // Sketch with the finger's height, then sample the generated melody
+        // using the same point-to-time mapping as playback.
+        const pitchAt = p => {
+          if (currentStroke || !melody?.length) return Math.round(8 * (1 - p.y / 400));
+          const ratio = from + (to - from) * p.index / points.length;
+          const note = melody.find(event => event.ratio >= ratio) || melody.at(-1);
+          return clamp(note.scaleIdx, 0, 8);
+        };
+        ctx.save();
+        ctx.scale(trace.width / 300, trace.height / 400);
+        drawStaff(ctx, geometry, ink, pitchAt, occupied);
+        if (currentStroke) {
+          const end = points.at(-1);
+          ctx.shadowColor = ctx.fillStyle = ink;
+          ctx.shadowBlur = 10;
+          ctx.beginPath();
+          ctx.arc(end.x * 300, end.y * 400, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
+        continue;
+      }
       for (let i = 0; i < stroke.points.length; i++) {
         const p = stroke.points[i],
           a = stroke.points[Math.max(0, i - 1)],
@@ -235,8 +546,8 @@ export function mountMusic({
           r = trace.width * 0.027,
           x = pt.x * trace.width,
           y = pt.y * trace.height;
-        ctx.fillStyle = '#183452';
-        ctx.strokeStyle = '#fff';
+        ctx.fillStyle = 'rgba(22,46,75,.72)';
+        ctx.strokeStyle = 'rgba(255,255,255,.78)';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.arc(x, y, r, 0, Math.PI * 2);
@@ -316,6 +627,14 @@ export function mountMusic({
     audioUrl = null;
     audioTask = null;
   }
+  function usePresetAudio() {
+    if (!presetAudioUrl || score !== work.score ||
+        !Object.entries(defaultArrangement).every(([key, value]) => arrangement[key] === value)) return false;
+    if (media.getAttribute('src') !== presetAudioUrl) media.src = presetAudioUrl;
+    else if (media.error) media.load();
+    media.muted = mute;
+    return true;
+  }
   function audioForSnapshot() {
     if (!audioTask) {
       const version = renderAudioVersion;
@@ -361,6 +680,7 @@ export function mountMusic({
   }
   async function play() {
     if (!score || playing || !alive) return;
+    if (!work) prepare?.({strokes,score,arrangement});
     onState({ preparing: true, clock, total: duration() });
     const checkpoint = ++previewVersion;
     if (clock >= duration() - 0.08) {
@@ -368,10 +688,12 @@ export function mountMusic({
       if (engine) redraw(0);
     }
     try {
-      audioEngine.ensureContext(mood);
-      setHint('正在准备演奏');
-      const rendered = await audioForSnapshot();
-      if (!rendered || !alive || checkpoint !== previewVersion) return;
+      if (!usePresetAudio()) {
+        audioEngine.ensureContext(mood);
+        setHint('正在准备演奏');
+        const rendered = await audioForSnapshot();
+        if (!rendered || !alive || checkpoint !== previewVersion) return;
+      }
       media.currentTime = clock;
       if (!settings.reduced && !engineError) mode = 'silk';
       await media.play();
@@ -459,6 +781,8 @@ export function mountMusic({
   stage.addEventListener('pointerdown', (event) => {
     if (work || event.clientX < 24 || !sampler || drawing || event.button > 0 || exporting) return;
     event.preventDefault();
+    clearGuide?.();
+    clearGuide = null;
     pause();
     mode = 'photo';
     drawing = { id: event.pointerId, points: [] };
@@ -769,12 +1093,19 @@ export function mountMusic({
     .then((loaded) => {
       if (!alive) return;
       sampler = photoSampler(loaded);
+      if (!work) {
+        const light = photoLight(loaded, sampler);
+        image.after(light.bloom);
+        inkFor = light.inkFor;
+        stage.classList.add('soft-focus');
+        if (!settings.reduced) clearGuide = gesturePreview(ctx, trace, inkFor({x: .19, y: .53}));
+      }
       features = extractPhotoFeatures(loaded);
       field ??= sampler.field;
       if (score) {
         prepareView();
         setHint('可继续落笔');
-        if (work) audioForSnapshot().catch(() => {});
+        if (work && !usePresetAudio()) audioForSnapshot().catch(() => {});
       }
       strokePanel();
       sync();
@@ -784,6 +1115,7 @@ export function mountMusic({
       if (alive) setHint('照片无法读取');
     });
   audioEngine.setMuted(mute);
+  usePresetAudio();
   sync();
   return {
     toggle: () => (playing ? pause() : play()),
@@ -795,6 +1127,7 @@ export function mountMusic({
     },
     cleanup() {
       alive = false;
+      clearGuide?.();
       resize.disconnect();
       cancelAnimationFrame(raf);
       clearExport();

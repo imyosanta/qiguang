@@ -15,7 +15,7 @@ from PIL import Image
 MODEL = Path(os.environ.get("DEPTH_MODEL_PATH") or (Path(__file__).resolve().parent / ".models/depth-anything-v2-small/model.onnx"))
 WIDTH, HEIGHT = 864, 1152
 GRID_W, GRID_H = 433, 577
-BAND = 38
+BAND = 52
 cv2.setNumThreads(3)
 settings = ort.SessionOptions()
 settings.intra_op_num_threads = 6
@@ -64,7 +64,10 @@ def clean_depth(raw, rgb):
     # Preserve thin structures generically where coherent image edges and a
     # continuous neighborhood agree. A cross-bilateral guide avoids polygons
     # tied to a known subject or crop.
-    return depth.astype(np.float32)
+    depth = cv2.medianBlur(depth.astype(np.float32), 5)
+    # Bridge narrow gaps within fine foreground structures before mesh cuts.
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (21, 21))
+    return cv2.dilate(cv2.morphologyEx(depth, cv2.MORPH_CLOSE, kernel), np.ones((5,5), np.uint8))
 
 
 def repair(rgb, depth, cut_delta):
@@ -82,14 +85,14 @@ def repair(rgb, depth, cut_delta):
     _, far_y, far_x = distance_and_nearest(~far_seeds)
     near_zone = cv2.dilate(seeds.astype(np.uint8), radius).astype(bool)
     donor = depth[far_y, far_x]
-    mask = (near_zone & (depth > donor+.038))
+    mask = near_zone & (depth > cv2.erode(depth, radius)+.12)
     mask = cv2.morphologyEx(mask.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3,3),np.uint8)).astype(bool)
     if not mask.any():
         return rgb, depth, mask
-    # Two guard pixels prevent foreground-colored edge taps entering Telea.
+    # Six guard pixels prevent foreground-colored edge taps entering Telea.
     # The silhouette interiors and the exposed edge band are separate:
     # near-side silhouette pixels never seed the repaired band.
-    outer = cv2.dilate(mask.astype(np.uint8), np.ones((5,5),np.uint8)).astype(bool)
+    outer = cv2.dilate(mask.astype(np.uint8), np.ones((13,13),np.uint8)).astype(bool)
     dist, yy, xx = distance_and_nearest(outer)
     far_rgb = rgb.copy()
     small_shape = (WIDTH//7, HEIGHT//7)
@@ -102,9 +105,6 @@ def repair(rgb, depth, cut_delta):
     # Donor seeds on the far side avoid seeding the wide strip from the
     # foreground side. Perpendicular inpainting restores smooth tonal edges.
     stripe = outer & (dist <= BAND)
-    near_side_guard = cv2.dilate(outer.astype(np.uint8), np.ones((9,9),np.uint8)).astype(bool)
-    near_side_guard &= (depth > donor+.075)
-    far_rgb[near_side_guard] = rgb[far_y[near_side_guard],far_x[near_side_guard]]
     fill = cv2.inpaint(far_rgb, stripe.astype(np.uint8), 4.0, cv2.INPAINT_TELEA)
     rear = np.where(outer, np.minimum(depth, donor), depth)
     rear = np.minimum(depth, cv2.GaussianBlur(rear, (0,0), 1.5))

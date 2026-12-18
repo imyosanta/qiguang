@@ -1,3 +1,5 @@
+import {prompt, userPrompt} from './caption-prompt.mjs';
+import {valid} from './public/caption-check.js';
 import http from 'node:http';
 import {spawn} from 'node:child_process';
 import {readFileSync, createReadStream, existsSync, statSync, readdirSync} from 'node:fs';
@@ -36,11 +38,13 @@ function resolveGatewayEndpoint(rawBase) {
 }
 
 const substitute = process.env.QIGUANG_TEST_SUBSTITUTE === '1';
-const key = substitute ? null : (env('IMAGE_API_KEY') || env('GATEWAY_API_KEY') || null);
+const silicon = !substitute && Boolean(env('SILICONFLOW_API_KEY'));
+const key = substitute ? null : (env('SILICONFLOW_API_KEY') || env('IMAGE_API_KEY') || env('GATEWAY_API_KEY') || null);
 const gateway = substitute
   ? 'http://127.0.0.1:4291/v1/images/edits'
+  : silicon ? 'https://api.siliconflow.cn/v1/images/generations'
   : resolveGatewayEndpoint(env('IMAGE_API_BASE') || env('GATEWAY_BASE_URL'));
-const imageModel = env('IMAGE_MODEL') || 'gpt-image-2.5';
+const imageModel = silicon ? env('SILICONFLOW_MODEL') || 'Qwen/Qwen-Image-Edit-2509' : env('IMAGE_MODEL') || 'gpt-image-2.5';
 const port = substitute ? 4292 : Number(env('PORT') || 4188);
 const host = substitute ? '127.0.0.1' : (env('HOST') || '0.0.0.0');
 const depthModelPath = env('DEPTH_MODEL_PATH')
@@ -49,12 +53,15 @@ const depthModelPath = env('DEPTH_MODEL_PATH')
 const MAX_JPEG = 450000;
 const mime = {
   '.jpg': 'image/jpeg',
+  '.mp3': 'audio/mpeg',
+  '.json': 'application/json',
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
 };
 const files = new Set([
-  'street.jpg', 'demo-watercolor.jpg', 'captions.js', 'index.html', 'style.css', 'app.js',
+  'style-choice.js', 'caption-check.js', 'street.jpg', 'demo-watercolor.jpg', 'captions.js', 'index.html', 'style.css', 'app.js',
+  'street-wind-30s.mp3', 'street-wind-30s.json',
   'ui.js', 'store.js', 'photo.js', 'icons.js', 'music.js', 'music-engine.js', 'audio.js',
   'silk.js', 'silk-shaders.js', 'art.js', 'depth.js', 'three.module.js', 'three.core.min.js',
 ]);
@@ -206,27 +213,51 @@ async function repaint(req, res, signal) {
     const ctx = tiny.getContext('2d');
     ctx.drawImage(clean.canvas, 0, 0, 64, 64);
     const style = chooseStyle(ctx.getImageData(0, 0, 64, 64).data, 64, 64, mood, used, previous, preferred);
-    const form = new FormData();
-    for (const [name, value] of Object.entries({model: imageModel, quality: 'medium', n: '1', prompt: promptFor(style, mood)})) form.append(name, value);
-    form.append('image', new Blob([clean.jpeg], {type: 'image/jpeg'}), 'photo.jpg');
+    const prompt = promptFor(style, mood);
+    const headers = key ? {Authorization: 'Bearer ' + key} : {};
+    let form;
+    if (silicon) {
+      headers['Content-Type'] = 'application/json';
+      form = JSON.stringify({model: imageModel, prompt, image: 'data:image/jpeg;base64,' + clean.jpeg.toString('base64')});
+    } else {
+      form = new FormData();
+      for (const [name, value] of Object.entries({model: imageModel, quality: 'medium', n: '1', prompt})) form.append(name, value);
+      form.append('image', new Blob([clean.jpeg], {type: 'image/jpeg'}), 'photo.jpg');
+    }
     signal.throwIfAborted();
     const started = performance.now();
     let raw;
     try {
+      const deadline = AbortSignal.any([signal, AbortSignal.timeout(silicon ? 150000 : 60000)]);
       const remote = await fetch(gateway, {
         method: 'POST', body: form, redirect: 'error',
-        headers: key ? {Authorization: 'Bearer ' + key} : {},
-        signal: AbortSignal.any([signal, AbortSignal.timeout(60000)]),
+        headers, signal: deadline,
       });
-      if (!remote.ok) {await remote.body?.cancel(); throw new HttpError(502);}
+      if (!remote.ok) {
+        const detail = await remote.json().catch(() => ({}));
+        console.warn('Image API', remote.status, Number(detail.code));
+        throw new HttpError([401,402,403,429].includes(remote.status) ? remote.status : 502);
+      }
       if (remote.headers.get('content-type')?.startsWith('image/')) raw = Buffer.from(await remote.arrayBuffer());
       else {
         const data = await remote.json();
-        if (data.data?.length !== 1 || typeof data.data[0].b64_json !== 'string') throw new HttpError(502);
-        raw = Buffer.from(data.data[0].b64_json, 'base64');
+        if (silicon) {
+          const url = new URL(data.images[0].url);
+          if (url.protocol !== 'https:' || !/\.siliconflow\.(cn|com)$/.test(url.hostname)) {
+            console.warn('Unexpected image host', url.hostname);
+            throw new HttpError(502);
+          }
+          const image = await fetch(url, {signal: deadline, redirect: 'error'});
+          if (!image.ok) throw new HttpError(502);
+          raw = Buffer.from(await image.arrayBuffer());
+        } else {
+          if (data.data?.length !== 1 || typeof data.data[0].b64_json !== 'string') throw new HttpError(502);
+          raw = Buffer.from(data.data[0].b64_json, 'base64');
+        }
       }
     } catch (error) {
       if (signal.aborted) throw signal.reason;
+      if (error instanceof HttpError) throw error;
       throw new HttpError(error.name === 'TimeoutError' ? 504 : 502);
     }
     const elapsed = performance.now() - started;
@@ -336,14 +367,85 @@ async function video(req, res, signal) {
   }, signal);
 }
 
-const handlers = new Map([['/api/repaint', repaint], ['/api/depth', depth], ['/api/video', video]]);
+function captionRoute() {
+  const model = env('CAPTION_MODEL');
+  if (env('CAPTION_API_BASE') && env('CAPTION_API_KEY'))
+    return [env('CAPTION_API_BASE'), env('CAPTION_API_KEY'), model || 'gpt-6.2-sol'];
+  if (env('SILICONFLOW_API_KEY'))
+    return ['https://api.siliconflow.cn', env('SILICONFLOW_API_KEY'), env('SILICONFLOW_CAPTION_MODEL') || model || 'Qwen/Qwen3-VL-32B-Instruct'];
+  if (env('IMAGE_API_BASE') && env('IMAGE_API_KEY'))
+    return [env('IMAGE_API_BASE'), env('IMAGE_API_KEY'), model || 'gpt-6.2-sol'];
+  if (env('GATEWAY_BASE_URL') && env('GATEWAY_API_KEY'))
+    return [env('GATEWAY_BASE_URL'), env('GATEWAY_API_KEY'), model || 'gpt-6.2-sol'];
+  throw new HttpError(503);
+}
+
+function contextOK(c) {
+  const music = c?.mode === 'music';
+  const fields = ['mode','source','imageRole','mood','note', ...(music ?
+    ['strokes','light','tone','voices','trend'] : ['style','presentation','depth'])];
+  if (c?.source !== 'personal' || c.imageRole !== 'original' ||
+      Object.keys(c).some(k=>!fields.includes(k)) ||
+      ![null,...moods,'疲惫','放空','平静','紧绷','低落','说不清'].includes(c.mood) ||
+      !(c.note === null || typeof c.note === 'string' && c.note.length <= 500)) return false;
+  return music ? Number.isSafeInteger(c.strokes) && c.strokes > 0 &&
+    ['从亮到暗','从暗到亮','明暗相近'].includes(c.light) &&
+    ['偏暖','偏冷','中性'].includes(c.tone) &&
+    Array.isArray(c.voices) && c.voices.length <= 5 && c.voices.every(x=>['主旋律','和声','低弦','环境音','节奏'].includes(x)) &&
+    [null,'起伏','平稳','上行','下行'].includes(c.trend) :
+    c.mode === 'art' && [...styleById.values()].some(x=>x.name === c.style) &&
+    ['drag','switch','still'].includes(c.presentation) && c.depth === null;
+}
+
+async function caption(req,res,signal) {
+  const started = Date.now();
+  let status = 502;
+  try {
+    const [base,token,model] = captionRoute();
+    const raw = await body(req, 630000, 'application/json');
+    let payload;
+    try { payload = JSON.parse(raw); } catch { throw new HttpError(400); }
+    if (!contextOK(payload?.context) || typeof payload.image !== 'string' ||
+        !/^[a-zA-Z0-9+/]+={0,2}$/.test(payload.image)) throw new HttpError(400);
+    const image = Buffer.from(payload.image,'base64');
+    if (Math.max(...dimensions(image)) > 512) throw new HttpError(413);
+    const {jpeg} = await sanitized(image,512);
+    const endpoint = base.trim().replace(/\/+$/,'').replace(/\/(chat\/completions|images\/edits)$/,'').replace(/(\/v1)+$/,'') + '/v1/chat/completions';
+    const response = await fetch(endpoint,{
+      signal: AbortSignal.any([signal,AbortSignal.timeout(45000)]), redirect:'error',
+      method:'POST', headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+      body: JSON.stringify({model, ...(model.startsWith('gpt-') ? {reasoning_effort:'low'} : {}), messages:[
+        {role:'system',content:prompt},
+        {role:'user',content:[
+          {type:'text',text:userPrompt(payload.context)},
+          {type:'image_url',image_url:{url:'data:image/jpeg;base64,'+jpeg.toString('base64'),detail:'low'}}
+        ]}
+      ]})
+    });
+    if (!response.ok) throw new HttpError(502);
+    const content = (await response.json()).choices[0].message.content;
+    const result = JSON.parse(content);
+    // Allowed caption text contains no ASCII colon. Reject duplicate keys even if escaped.
+    if (!valid(result,payload.context) || (content.match(/:/g) || []).length !== 1) throw new HttpError(422);
+    status = 200;
+    responseHeaders(res,'application/json');
+    res.end(JSON.stringify(result));
+  } catch(error) {
+    status = error.status || (error.name === 'TimeoutError' ? 504 : 502);
+    throw new HttpError(status);
+  } finally {
+    console.info('caption', status, Date.now()-started, status === 200);
+  }
+}
+
+const handlers = new Map([['/api/caption',caption],['/api/repaint', repaint], ['/api/depth', depth], ['/api/video', video]]);
 const server = http.createServer(async (req, res) => {
   const abort = new AbortController();
   res.on('close', () => {if (!res.writableFinished) abort.abort();});
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+  res.setHeader('Content-Security-Policy', "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
   try {
     const url = new URL(req.url, 'http://localhost');
     if (req.method === 'POST' && handlers.has(url.pathname)) {
@@ -356,7 +458,29 @@ const server = http.createServer(async (req, res) => {
     const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
     if (!['GET', 'HEAD'].includes(req.method) || !files.has(file)) throw new HttpError(404);
     const name = path.join(root, 'public', file);
-    responseHeaders(res, mime[path.extname(name)], {'Content-Length': statSync(name).size});
+    const ext = path.extname(name);
+    const {size} = statSync(name);
+    if (ext === '.mp3') {
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.setHeader('Accept-Ranges', 'bytes');
+      const range = req.method === 'GET' && !req.headers['if-range'] && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '');
+      if (range && (range[1] || range[2])) {
+        const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+        const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+        if (start > end) {
+          res.writeHead(416, {'Content-Range': `bytes */${size}`}).end();
+          return;
+        }
+        res.statusCode = 206;
+        responseHeaders(res, mime[ext], {
+          'Content-Range': `bytes ${start}-${end}/${size}`,
+          'Content-Length': end - start + 1,
+        });
+        createReadStream(name, {start, end}).on('error', () => res.destroy()).pipe(res);
+        return;
+      }
+    }
+    responseHeaders(res, mime[ext], {'Content-Length': size});
     if (req.method === 'HEAD') res.end();
     else createReadStream(name).on('error', () => res.destroy()).pipe(res);
   } catch (error) {

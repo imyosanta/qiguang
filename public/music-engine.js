@@ -1,6 +1,6 @@
 // 《栖光》确定性照片成曲乐理编曲引擎 (终版室内乐 · 确定性微 Rubato / 柱式和弦微滚动 / 力度-滤波耦合)
 // 真实采样照片 Canvas 的色相分布、明度均值/对比度、边缘结构密度，结合多笔手势轨迹与主情绪调式，
-// 确定性生成 45–65 秒结构化完整室内乐乐曲（引子 -> 展开 -> 温暖高潮 -> 留白尾声）
+// 确定性生成 30 秒结构化室内乐乐曲（引子 -> 展开 -> 温暖高潮 -> 留白尾声）
 
 import { getMusicProfile, NEUTRAL_MOOD } from './icons.js';
 
@@ -302,18 +302,13 @@ export function buildDeterministicScore(strokes, photoFeatures, emotionId) {
   const hueSemitoneOffset = Math.round((pf.dominantHue - 0.5) * 6 + (pf.warmthRatio - 0.5) * 3);
   const transposeRatio = Math.pow(2, clamp(hueSemitoneOffset, -4, 4) / 12);
 
-  // Density & duration strictly within 46..62s (45-65s contract)
+  const durationSec = 30;
+
+  // Keep note density responsive to photo and gesture in the shorter score.
   const strokeDensityFactor = clamp(0.65 + strokes.length * 0.14 + totalPathLen * 0.28 + meanSpeed * 0.35, 0.7, 1.55);
   const photoDensityFactor = clamp(0.75 + pf.edgeDensity * 1.1 + pf.lumContrast * 0.9, 0.8, 1.45);
   const combinedDensity = (strokeDensityFactor + photoDensityFactor) * 0.5;
-
-  const targetDurationSec = Math.round(
-    clamp(46 + strokes.length * 2.4 + totalPathLen * 5.2 + (pf.signature % 7) * 0.9, 46, 61)
-  );
-
-  // Align steps nicely to 8-beat phrase architecture (56..88 steps)
-  const rawSteps = Math.round(clamp((targetDurationSec / 60) * emo.bpm * 0.94 * combinedDensity, 56, 88));
-  const baseSteps = rawSteps;
+  const baseSteps = Math.round(clamp((durationSec / 60) * emo.bpm * 0.94 * combinedDensity, 28, 44));
   const scale = emo.scale;
   const chords = emo.chordDegrees;
 
@@ -372,11 +367,13 @@ export function buildDeterministicScore(strokes, photoFeatures, emotionId) {
   }
 
   const totalBreathSec = rawStepDurs.reduce((acc, s) => acc + s.microBreath, 0);
-  const playableSpanSec = Math.max(36, targetDurationSec - 3.6 - totalBreathSec);
-  const unitBeatSec = playableSpanSec / Math.max(1, rawTotalSpan);
+  const leadInSec = 0.28;
+  const tailSec = 3.6;
+  const playableSpanSec = durationSec - leadInSec - tailSec - totalBreathSec;
+  const unitBeatSec = playableSpanSec / rawTotalSpan;
 
   const events = [];
-  let cursorTime = 0.28;
+  let cursorTime = leadInSec;
 
   for (let i = 0; i < baseSteps; i++) {
     const stepMeta = rawStepDurs[i];
@@ -507,15 +504,10 @@ export function buildDeterministicScore(strokes, photoFeatures, emotionId) {
     });
 
     cursorTime += relWeight * unitBeatSec + microBreath;
-    if (cursorTime >= 61.2 && i < baseSteps - 1) {
-      cursorTime = 61.2;
-    }
   }
 
-  const finalTime = Math.max(42.2, events[events.length - 1]?.timeSec || 48.0);
-  const actualDuration = Math.round(clamp(finalTime + 3.4, 50, 65));
   for (const ev of events) {
-    ev.ratio = Number(clamp(ev.timeSec / actualDuration, 0, 0.985).toFixed(4));
+    ev.ratio = Number((ev.timeSec / durationSec).toFixed(4));
   }
 
   const melodyEvents = events.filter((e) => e.melody);
@@ -530,7 +522,7 @@ export function buildDeterministicScore(strokes, photoFeatures, emotionId) {
     emotionId: emo.id,
     modeName: emo.modeName,
     transposeSemitones: clamp(hueSemitoneOffset, -4, 4),
-    durationSec: actualDuration,
+    durationSec,
     bpm: emo.bpm,
     photoSummary: {
       lumMean: pf.lumMean,

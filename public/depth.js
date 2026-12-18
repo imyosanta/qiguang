@@ -1,6 +1,6 @@
 import * as THREE from './three.module.js';
 
-const W=864,H=1152,GW=433,GH=577,M=19;
+const W=864,H=1152,GW=433,GH=577,M=24;
 const fov=37, focus=3.12;
 const halfY=Math.tan(THREE.MathUtils.degToRad(fov)*.5);
 const halfX=halfY*W/H;
@@ -12,12 +12,13 @@ renderer.setClearColor(0xe613a1);
 
 const camera=new THREE.PerspectiveCamera(fov,W/H,.03,11);
 const focalPoint=new THREE.Vector3(0,0,-focus);
-camera.zoom=1.039;
+camera.zoom=1.075;
 camera.updateProjectionMatrix();
 const world=new THREE.Scene();
 const gl=renderer.getContext();
 const debug=gl.getExtension('WEBGL_debug_renderer_info');
 let config;
+const breath = {value: 0};
 
 function point(u,v,d) {
   const z=focus/(1+.71*(d-.50));
@@ -64,7 +65,7 @@ function mesh(depth,texture,reverse=false) {
   geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(indices),1));
   const material=new THREE.ShaderMaterial({
     transparent:!reverse,
-    uniforms:{photo:{value:texture},strength:{value:reverse?.030:.019},pixel:{value:new THREE.Vector2(1/W,1/H)}},
+    uniforms:{breath,photo:{value:texture},strength:{value:reverse?.030:.019},pixel:{value:new THREE.Vector2(1/W,1/H)}},
     vertexShader:`
       attribute float interior;
       varying vec2 vUV;
@@ -81,6 +82,7 @@ function mesh(depth,texture,reverse=false) {
       uniform sampler2D photo;
       uniform vec2 pixel;
       uniform float strength;
+      uniform float breath;
       varying vec2 vUV;
       varying float vDepth;
       varying float vInterior;
@@ -92,6 +94,8 @@ function mesh(depth,texture,reverse=false) {
                     +texture2D(photo,vUV+vec2(b.x,-b.y)).rgb+texture2D(photo,vUV+vec2(-b.x,b.y)).rgb)*0.25;
         vec3 color=mix(core,soft,air*.25);
         color=mix(color,vec3(.26,.29,.30),air*strength);
+        // Lift existing light in the distance without tinting the artwork.
+        color += breath * (.10 + .12 * air) * color * (1.0 - color);
         float opacity=mix(.50,1.,smoothstep(0.,.85,vInterior));
         gl_FragColor=vec4(color,opacity);
         #include <colorspace_fragment>
@@ -149,10 +153,10 @@ async function prepare({source, background, packed}) {
   candidates.sort((a,b)=>a.value-b.value);
   const f=candidates[4], n=candidates[candidates.length-5];
   const far=point(f.u,f.v,f.value), near=point(n.u,n.v,n.value);
-  let low=0,high=.023;
+  let low=0,high=.041;
   for(let i=0;i<18;i++){
     const mid=(low+high)*.5;
-    if(Math.abs(travel(near,far,mid)[0])<21) low=mid;
+    if(Math.abs(travel(near,far,mid)[0])<63) low=mid;
     else high=mid;
   }
   const angle=(low+high)*.5*.91;
@@ -162,20 +166,28 @@ async function prepare({source, background, packed}) {
   return {angle,zoom:camera.zoom,verticalFov:camera.fov,anchors:[n,f],relative,main:main.stats,rear:rear.stats,
     renderer:debug?gl.getParameter(debug.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER)};
 }
-function render(x,y) {
+function render(x,y,light=0) {
   if(!config||disposed)return;
+  breath.value=light;
+  camera.zoom=1.075+.019*light;
+  camera.updateProjectionMatrix();
   positionCamera(x,y,config.angle);
   renderer.render(world,camera);
 }
-function inspect() {
-  const poses=[[0,0],[-1,.76],[1,.76],[1,-.76],[-1,-.76],[0,0]];
+function inspect(light=0) {
+  const poses=[[-1,0],[1,0],[-1,.76],[1,.76],[1,-.76],[-1,-.76],[0,0]];
   const frames=poses.map(([x,y])=>{
-    render(x,y);
+    render(x,y,light);
     const pixels=new Uint8Array(4*W*H);
     gl.readPixels(0,0,W,H,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
-    let uncovered=0;
-    for(let i=0;i<pixels.length;i+=4) if(pixels[i]===230&&pixels[i+1]===19&&pixels[i+2]===161) uncovered++;
-    return {x,y,uncovered,png:renderer.domElement.toDataURL('image/png')};
+    let uncovered=0,blackEdge=0;
+    for(let i=0;i<pixels.length;i+=4) {
+      const p=i/4;
+      if((p<W || p>=W*(H-1) || p%W===0 || p%W===W-1) &&
+          pixels[i]+pixels[i+1]+pixels[i+2]===0) blackEdge++;
+      if(pixels[i]===230&&pixels[i+1]===19&&pixels[i+2]===161) uncovered++;
+    }
+    return {x,y,uncovered,blackEdge,png:renderer.domElement.toDataURL('image/png')};
   });
   return frames;
 }
