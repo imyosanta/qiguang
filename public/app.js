@@ -130,23 +130,7 @@ function entrances(parent) {
     m = { id: newId(), text: '' };
     capture();
   };
-  actions.direct = async () => {
-    unlockAudio()
-    entry = parent;
-    const rev = version;
-    try {
-      const item = await builtin();
-      if (item) {
-        m = item;
-        finish('music', false, true);
-      }
-    } catch {
-      if (rev === version) toast('内置曲目加载失败，请重试');
-    }
-  };
-  return (
-    b(i('camera') + ' 捕捉此刻', 'capture', 'primary') + b('≋　直接放松 · 无需上传', 'direct', 'secondary')
-  );
+  return b(i('camera') + ' 捕捉此刻', 'capture', 'primary');
 }
 let song;
 async function builtin() {
@@ -204,7 +188,7 @@ function fitLanding() {
 }
 function home() {
   page('home');
-  app.innerHTML = `<header><strong>${i('sun')} 栖光</strong><span>${date(Date.now())}</span></header><h1>歇一会儿吧</h1><span class="intro">听一段小曲，等风吹过街角。</span>${sleeve('/demo-watercolor.jpg')}<div class="track"><div><strong>栖光内置 · 街角的风</strong><small id="preview">先试听，不记入时间线</small></div>${b(i('play') + '<span class="sr">试听</span>', 'preview', 'circle')}</div><p>拍照或选图，体验成曲与光影漫游</p>${entrances(home)}${nav('home')}`;
+  app.innerHTML = `<header><strong>${i('sun')} 栖光</strong><span>${date(Date.now())}</span></header><h1>歇一会儿吧</h1><span class="intro">听一段小曲，等风吹过街角。</span>${sleeve('/demo-watercolor.jpg')}<div class="track"><div><strong>街角的风</strong><small id="preview">试听感受</small></div>${b(i('play') + '<span class="sr">试听</span>', 'preview', 'circle')}</div><p>拍照或选图，体验成曲与光影漫游</p>${entrances(home)}${nav('home')}`;
   fitLanding();
   const audio = new Audio(streetWindAudio);
   audio.preload = 'auto';
@@ -216,7 +200,7 @@ function home() {
   function update() {
     $('[data-do=preview]').setAttribute('aria-label', audio.paused ? '试听街角的风' : '暂停试听');
     $('[data-do=preview]').innerHTML = i(audio.paused ? 'play' : 'pause') + '<span class="sr">试听</span>';
-    $('#preview').textContent = audio.paused ? '先试听，不记入时间线' : '正在试听 · 不记入时间线';
+    $('#preview').textContent = audio.paused ? '试听感受' : '正在试听';
   }
   audio.onpause = audio.onplay = audio.onended = update;
   actions.preview = async () => {
@@ -442,8 +426,8 @@ function studio(target, work, onState) {
     stop();
   };
 }
-function draw() {
-  page('draw', records.some((x) => x.id === m.id) ? () => review() : choose);
+function draw(onBack) {
+  page('draw', onBack ?? (records.some((x) => x.id === m.id) ? () => review() : choose));
   studio(app);
 }
 
@@ -489,10 +473,10 @@ function waitingLights(frame, signal) {
   else image.addEventListener('load', startLights, {signal});
 }
 
-async function repaint(item = null, preferred = '') {
+async function repaint(item = null, preferred = '', onBack) {
   let inflight;
   const previous = tab;
-  const exit = records.some((x) => x.id === m.id) ? () => review(previous) : choose;
+  const exit = onBack ?? (records.some((x) => x.id === m.id) ? () => review(previous) : choose);
   page('wait', exit);
   const ctrl = new AbortController(),
     signal = ctrl.signal;
@@ -583,7 +567,7 @@ async function repaint(item = null, preferred = '') {
     $('.pause-line').textContent = item ? '景深暂未就绪' : '没能完成重绘';
     $('.wait p').textContent = item ? '新画已保留，可单独重试分层' : reason || '原照还在，可以再试一次';
     app.insertAdjacentHTML('beforeend', b(item ? '重试景深' : '重试重绘', 'retry', 'primary'));
-    actions.retry = () => repaint(item, preferred);
+    actions.retry = () => repaint(item, preferred, exit);
   }
 }
 function signature(work) {
@@ -658,6 +642,13 @@ function finish(type, isReview = false, direct = false) {
         ? '照片成曲'
         : '光影漫游';
   const meta = `<div class="meta">${photo(url(m.photo.blob))}${source(m)}<span>${direct ? '完成后自动记录' : '✓ 已记入时间线'}</span></div>`;
+  const otherMode = music ? 'art' : 'music';
+  const otherLabel = music
+    ? i('layers') + (m.art ? ' 查看光影漫游' : ' 试试光影漫游 · 云端重绘')
+    : i('note') + (m.music ? ' 查看照片成曲' : ' 试试照片成曲');
+  const switchButton = !m.built && !isReview && !original
+    ? b(otherLabel, 'otherMode', 'secondary other-mode')
+    : '';
   const media = music
     ? `<div class="album">${isReview ? '' : sleeve(url(m.photo.blob), m.built ? null : m.music, m.text)}<div id="engine"></div></div><div id="hint">${direct ? '栖光内置 · 轻松聆听' : isReview ? '' : reduced() ? '按重播，听完整一曲' : '向右抽出唱片，或点按重播'}</div>${b(i('play') + (direct ? '播放' : isReview ? '重播' : '重播 ' + time(m.music.duration)), 'play', 'pill replay')}`
     : art
@@ -672,11 +663,12 @@ function finish(type, isReview = false, direct = false) {
       ? b('完成这一刻', 'complete', 'secondary') + '<small>完成后自动记录，中途退出不记录</small>'
       : (isReview ? meta : '') +
         copy() +
+        switchButton +
         (isReview
           ? (m.text ? `<aside>当时记下<p>${esc(m.text)}</p></aside>` : '') +
             (!m.built && !m.art ? b('＋ 光影漫游 · 云端重绘', 'addArt', 'secondary') : '') +
             (!m.built && !m.music ? b('＋ 也把它做成曲', 'addMusic', 'secondary') : '') +
-            (music ? '<small>重播不会新增记录</small>' : b('返回时间线', 'line', 'primary'))
+            (music ? '' : b('返回时间线', 'line', 'primary'))
           : `<footer>${meta}<div>${art ? b(i('brush') + ' 换一种画法', 'style') : b(i('download') + ' 导出作品', 'more')}${b('查看时间线 ›', 'line', 'outline')}</div></footer>`));
   if (!direct && !original) { displayedWork = m[type]; renderCaption(); }
   for (const [key] of tabs) actions[key] = () => review(key);
@@ -709,6 +701,11 @@ function finish(type, isReview = false, direct = false) {
     hide: () => edit('hidden'),
     addArt: () => repaint(),
     addMusic: draw,
+    otherMode: () => {
+      if (m[otherMode]) return finish(otherMode);
+      const returnHere = () => finish(type);
+      return music ? repaint(null, '', returnHere) : draw(returnHere);
+    },
     complete: () => save(() => finish('music')),
     line: collect,
     style: () =>

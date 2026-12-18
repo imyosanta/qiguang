@@ -207,8 +207,11 @@ nav .active {
   font-size: 1rem;
   padding-left: 8%;
 }
-.track small {
-  display: block;
+.home .track > div {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  white-space: nowrap;
 }
 .circle {
   border-radius: 50%;
@@ -778,7 +781,7 @@ footer > div > button.outline {
   border-radius: 40px;
 }
 .art .copy {
-  text-align: left;
+  text-align: center;
   margin: 2.6svh 2px 1svh;
 }
 .art .copy strong {
@@ -1660,3 +1663,25 @@ body.night:has(.populated){background:#192c40}
 #app .copy { max-width: 100%; min-width: 0; flex-shrink: 0; }
 #app .copy strong { white-space: pre-line; overflow-wrap: anywhere; height: auto; max-height: none; }
 .copy .writing { opacity: .64; font-weight: 400; }
+
+/* Leave room for the second mode without changing the timeline or built-in player. */
+.finish > .other-mode {
+  flex-shrink: 0;
+  margin: 4px auto 12px;
+}
+@media (max-height: 960px) {
+  #app.finish:has(> .other-mode) {
+    padding-block: max(env(safe-area-inset-top), 1.4svh) max(env(safe-area-inset-bottom), 8px);
+  }
+  .finish:has(> .other-mode) > header { margin-bottom: 0; }
+  .finish:has(> .other-mode) .album { margin-block: clamp(2svh, 15svh - 76px, 6svh); }
+  .finish:has(> .other-mode) .replay { margin-block: 1svh; }
+  .finish.art .book {
+    width: min(94%, 40svh, max(31svh, calc(84svh - 375px)));
+    margin-block: 1.4svh;
+  }
+  .finish.art .copy { margin-block: .7svh 0; }
+  .finish:has(> .other-mode) .copy button { margin-block: 0; }
+  .finish > .other-mode { min-height: 44px; margin-block: 4px 8px; }
+  .finish:has(> .other-mode) footer { padding-block: 4px 0; }
+}
