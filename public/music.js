@@ -899,7 +899,7 @@ export function mountMusic({
       schedule();
     }
     const dialog = sheet(
-      `<h2>编曲</h2><p>毛毡钢琴 · 温暖大提琴 · 2.5 秒木房混响</p>
+      `<h2>编曲</h2><p>温暖大提琴&nbsp;&nbsp;毛毡钢琴</p>
     ${[
       ['melody', '主旋律'],
       ['harmony', '和声'],
@@ -1119,6 +1119,9 @@ export function mountMusic({
   sync();
   return {
     toggle: () => (playing ? pause() : play()),
+    setLoop(enabled) {
+      media.loop = enabled;
+    },
     pause,
     exportVideo: () => get('[data-export]').click(),
     back() {
